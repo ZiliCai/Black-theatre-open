@@ -17,6 +17,7 @@ const API = [
   'assetCards', 'assetDetail', 'saveAssetDraft', 'enqueuePictures', 'setPictureTier', 'setMainPicture', 'relabelPicture', 'unkeepPicture', 'adoptPicture', 'assetSets',
   'loadBreakdown', 'startBreakdown', 'updateBreakdown', 'writeBreakdown', 'stopBreakdown', 'discardBreakdown',
   'queueSnapshot', 'cancelTake', 'cancelAllTakes', 'retryQueue', 'onStatus', 'onAlert', 'onQueue', 'onNotice',
+  'cloudStale', 'updateGet', 'updateCheck', 'updateOpen', 'onUpdate', 'onCloudStale',
 ];
 // the people-and-places list the 素材 page reads its cards from
 const PEOPLE_AND_PLACES = [
@@ -821,6 +822,8 @@ async function runSmoke(h) {
     const runId = 'c'.repeat(32);
     const imageBytes = fs.readFileSync(path.join(FIXTURES, 'media', 'sample.png'));
     let ready = false;
+    let current = false; // the accepted installation carries this app's cloud fingerprint
+    const print = await autodl.fingerprint(__dirname, 'image');
     let stalled = 4;
     let launches = 0;
     let chatChecks = 0;
@@ -843,6 +846,7 @@ async function runSmoke(h) {
     autodl.status = async () => ready ? {
       status: 'ready', phase: 'transfer', file: 'ref/bbt_acceptance_' + runId + '_00001.png', run: runId,
       sha256: require('node:crypto').createHash('sha256').update(imageBytes).digest('hex'), bytes: imageBytes.length, video: false,
+      ...(current ? { fingerprint: print, options: { profile: 'image', upscale: false } } : {}),
     } : { status: 'running', phase: 'models', video: false, message: '正在下载测试模型', since: Date.now() / 1000 - 600,
       download: { total: 8 * 2 ** 30, saved: 2 * 2 ** 30, rate: 8 * 2 ** 20, updated: Date.now() / 1000 },
       activity: { label: '下载 Python 依赖', detail: 'opencv_python_headless（63.7 MB）', bytes: 780 * 2 ** 20, rate: 500 * 1024,
@@ -901,6 +905,29 @@ async function runSmoke(h) {
     await shot('cloud-selfcheck');
     check.equal(h.getConfig().cloudWelcome, 'complete');
     check.equal(launches, 1);
+
+    // ---- an installation accepted by an older app asks for one more setup run ----
+    await waitFor("!!document.getElementById('cloud-stale-banner') && document.querySelector('#autodl-setup .c-pill')?.textContent.includes('需要更新') && document.querySelector('.setup-progress')?.textContent.includes('出片环境还是旧版')", 6000, 'an installation without this app\'s fingerprint is marked outdated');
+    await shot('cloud-stale');
+    current = true;
+    await click('#btn-setup-retest');
+    await waitFor("!document.getElementById('cloud-stale-banner') && !document.querySelector('#autodl-setup .c-pill')?.textContent.includes('需要更新') && document.querySelector('.setup-progress')?.textContent.includes('已完成全部阶段')", 13000, 'a matching fingerprint clears the outdated notice');
+
+    // ---- a newer release on GitHub: a banner and the version card, both only point to the download ----
+    await click('#set-tab-general');
+    await waitFor("!!document.getElementById('version-card')", 3000, 'the version card');
+    check.equal(await js("!!document.getElementById('update-banner')"), false, 'no update banner before the check finds one');
+    h.send('update', { current: '2.1.5', latest: { version: '9.0.0', name: '黑箱剧场 9.0.0 · 冒烟测试', url: 'https://github.com/ZiliCai/Black-theatre-open/releases/tag/v9.0.0' }, checkedAt: Date.now(), error: '' });
+    await waitFor("document.getElementById('update-banner')?.textContent.includes('新版本 9.0.0') && document.getElementById('version-card').textContent.includes('有新版本 9.0.0')", 3000, 'a newer release shows in the banner and the version card');
+    await shot('update-banner');
+    await click('#btn-update-later');
+    await waitFor("!document.getElementById('update-banner') && document.getElementById('version-card').textContent.includes('下载 9.0.0')", 3000, 'later hides only the banner');
+    await js("document.getElementById('version-card').scrollIntoView({ block: 'center' })");
+    await shot('update-card');
+    h.send('update', { current: '2.1.5', latest: null, checkedAt: Date.now(), error: '连不上 GitHub：fetch failed' });
+    await waitFor("document.getElementById('version-card').textContent.includes('连不上 GitHub')", 3000, 'a failed check says why');
+    await js("document.getElementById('version-card').scrollIntoView({ block: 'center' })");
+    await shot('update-offline');
     report('SMOKE OK');
     h.app.exit(0);
   } catch (e) {

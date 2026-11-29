@@ -194,8 +194,12 @@ class ModelsOnlyRunTest(unittest.TestCase):
     def test_gpu_less_boot_downloads_int8_and_stops_before_the_gpu_stages(self):
         with patch.object(setup.subprocess, 'check_output', side_effect=FileNotFoundError) as smi, \
              patch.object(setup, 'install_core', side_effect=AssertionError('no runtime install')):
-            state = self.run_setup(modelsOnly=True)
+            state = self.run_setup(modelsOnly=True, fingerprint='f' * 64, options={'profile': 'wenwu', 'upscale': False})
         smi.assert_not_called()
+        # Recorded so a newer app can tell which cloud files this installation came from.
+        saved = json.loads((self.root / 'state.json').read_text())
+        self.assertEqual(saved['fingerprint'], 'f' * 64)
+        self.assertEqual(saved['options'], {'profile': 'wenwu', 'upscale': False})
         self.assertEqual(state['status'], 'downloaded')
         self.assertTrue(state['modelsOnly'])
         self.assertEqual(json.loads((self.root / 'state.json').read_text())['status'], 'downloaded')

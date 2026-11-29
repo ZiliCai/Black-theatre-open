@@ -242,6 +242,9 @@ def execute(root, port, state):
     recipe = json.loads((BUNDLE / 'recipe.json').read_text())
     catalog = json.loads((BUNDLE / 'autodl/models.json').read_text())
     state['video'] = bool(recipe.get('video'))
+    # Lets a newer app tell that this installation came from older cloud files.
+    state['fingerprint'] = recipe.get('fingerprint')
+    state['options'] = recipe.get('options')
     state['videoTemplate'] = next((w for w in recipe['workflows'] if w.startswith('minimax-h3-')), None)
     models_only = bool(recipe.get('modelsOnly'))
     state['modelsOnly'] = models_only

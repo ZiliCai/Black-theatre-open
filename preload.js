@@ -31,6 +31,11 @@ contextBridge.exposeInMainWorld('launcher', {
   cloudInstall: invoke('cloud:install'),
   autodlStart: invoke('autodl:start'),
   autodlStatus: invoke('autodl:status'),
+  cloudStale: invoke('cloud:stale'),
+  // app updates
+  updateGet: invoke('update:get'),
+  updateCheck: invoke('update:check'),
+  updateOpen: invoke('update:open'),
   remoteGet: invoke('remote:get'),
   remoteSave: invoke('remote:save'),
   remoteDelete: invoke('remote:delete'),
@@ -157,4 +162,6 @@ contextBridge.exposeInMainWorld('launcher', {
   onAlert: subscribe('alert'),
   onQueue: subscribe('queue'),
   onNotice: subscribe('notice'),
+  onUpdate: subscribe('update'),
+  onCloudStale: subscribe('cloud-stale'),
 });

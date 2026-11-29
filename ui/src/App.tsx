@@ -4,7 +4,7 @@ import { Button, EmptyState, useToast } from './components';
 import { AppContext, type AppState, type PageId, type SettingsTab } from './shell/context';
 import { TopBar } from './shell/TopBar';
 import { NavRail } from './shell/NavRail';
-import { AlertBanner, PendingBanner } from './shell/AlertBanner';
+import { AlertBanner, CloudStaleBanner, PendingBanner, UpdateBanner } from './shell/AlertBanner';
 import { AssetsPage } from './pages/assets/AssetsPage';
 import { ShotsPage } from './pages/shots/ShotsPage';
 import { GalleryPage } from './pages/gallery/GalleryPage';
@@ -128,7 +128,7 @@ export function App() {
       <div className={guide.open ? 'app with-guide' : 'app'}
         style={guide.open && guide.width ? { '--guide-w': `${guide.width}px` } as CSSProperties : undefined}>
         <TopBar setSlots={setSlots} />
-        <div className="banner-wrap" style={{ gridColumn: '1 / -1' }}><AlertBanner /><PendingBanner /></div>
+        <div className="banner-wrap" style={{ gridColumn: '1 / -1' }}><AlertBanner /><PendingBanner /><CloudStaleBanner /><UpdateBanner /></div>
         <NavRail page={page} guide={guide.open} onGuide={() => updateGuide({ open: !guide.open })} />
         <main className="page" id={`page-${page}`} key={page}>
           {page === 'shots' ? <ShotsPage />

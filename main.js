@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { app, BrowserWindow, Menu, Notification, clipboard, dialog, ipcMain, protocol, safeStorage, screen, shell } = require('electron');
+const { app, BrowserWindow, Menu, Notification, clipboard, dialog, ipcMain, net, protocol, safeStorage, screen, shell } = require('electron');
 const { Readable } = require('node:stream');
 const pkg = require('./package.json');
 const { loadConfig, saveConfig, validateConfig } = require('./src/config');
@@ -46,6 +46,7 @@ const { createAssetStore } = require('./src/asset-store');
 const autodl = require('./src/autodl-setup');
 const selfcheck = require('./src/setup-selfcheck');
 const cloud = require('./src/cloud-onboarding');
+const appUpdate = require('./src/app-update');
 const setupPreviews = () => path.join(app.getPath('userData'), 'autodl-previews');
 const { createRemoteTarget, testServer } = require('./src/remote-target');
 const { normalizeServer, validateServer } = require('./src/remote-servers');
@@ -88,6 +89,7 @@ let sceneService = null;
 let sceneBuilding = false;
 let upscaleService = null;
 let remoteTarget = null; // rendering on a remote GPU server, when the config names one
+let checkCloudVersion = () => {}; // set in registerIpc: is the selected instance's cloud setup from an older app?
 let galleryRoot = null; // the folder the finished-work page is looking at; media:// serves only from here
 let workflowMediaRoot = null;
 let startupNotice = ''; // one-time message for the page, e.g. settings brought over from the old app folder
@@ -642,6 +644,46 @@ function registerIpc() {
     if (!server || server.id !== id) throw new Error('请先在这台服务器上选择「在这台上出片」');
     return server;
   };
+  // The selected AutoDL instance was accepted with cloud files from an older app: say so once per session,
+  // and again whenever the setup card reads its state.
+  let cloudStale = null;
+  const staleChecked = new Set();
+  const noteStale = (server, stale) => {
+    const now = remoteTarget.server();
+    if (!now || selfcheck.endpoint(now) !== selfcheck.endpoint(server)) return;
+    const next = stale ? { id: server.id, name: server.name } : null;
+    if (JSON.stringify(next) === JSON.stringify(cloudStale)) return;
+    cloudStale = next;
+    send('cloud-stale', cloudStale);
+  };
+  checkCloudVersion = () => {
+    const server = remoteTarget.server();
+    if (cloudStale && (!server || server.id !== cloudStale.id)) { cloudStale = null; send('cloud-stale', null); }
+    if (!server || SMOKE) return;
+    const scope = selfcheck.endpoint(server);
+    if (staleChecked.has(scope)) return;
+    staleChecked.add(scope);
+    autodl.status(server).then((s) => autodl.outdated(workflowRoot, s)).then((stale) => noteStale(server, stale))
+      .catch(() => staleChecked.delete(scope)); // not reachable yet: try again on the next connection
+  };
+  ipcMain.handle('cloud:stale', () => cloudStale);
+
+  // A newer release on GitHub. Checked once a launch; the user installs it by hand.
+  let updateInfo = null;
+  async function checkUpdate() {
+    try {
+      updateInfo = { ...(await appUpdate.checkForUpdate({ current: pkg.version, fetch: net.fetch })), error: '' };
+    } catch (e) {
+      updateInfo = { current: pkg.version, latest: null, checkedAt: Date.now(), error: '连不上 GitHub：' + e.message };
+    }
+    send('update', updateInfo);
+    return updateInfo;
+  }
+  ipcMain.handle('update:get', () => updateInfo || { current: pkg.version, latest: null, checkedAt: 0, error: '' });
+  ipcMain.handle('update:check', () => checkUpdate());
+  ipcMain.handle('update:open', () => shell.openExternal(updateInfo?.latest?.url || appUpdate.PAGE + 'latest'));
+  if (!SMOKE) setTimeout(() => { checkUpdate().catch(() => {}); }, 5000);
+
   let welcomeMessage = '';
   ipcMain.handle('cloud:info', async () => ({
     busy: !!welcomeMessage, message: welcomeMessage, watching: config.cloudWelcome === 'watch',
@@ -726,7 +768,9 @@ function registerIpc() {
       return { status: 'attention', phase: 'selfcheck', historical: true, video: cached.preview.endsWith('.mp4'), report: cached,
         message: '当前无法连接实例。以下为上次自检记录，开机并连接后可以重新自检。' };
     }
-    const view = { status: s.status, phase: s.phase, message: s.message, gpu: s.gpu, space: s.space, download: s.download, activity: s.activity, since: s.since, video: s.video, modelsOnly: s.modelsOnly === true };
+    const stale = await autodl.outdated(workflowRoot, s).catch(() => false);
+    noteStale(server, stale);
+    const view = { status: s.status, phase: s.phase, message: s.message, gpu: s.gpu, space: s.space, download: s.download, activity: s.activity, since: s.since, video: s.video, modelsOnly: s.modelsOnly === true, outdated: stale };
     if (s.status !== 'ready') {
       // A GPU-less download run ends here; acceptance needs a second run after a GPU boot.
       if ((s.status === 'failed' || s.status === 'downloaded') && watch?.pending && config.setupWatch === watch) {
@@ -1424,6 +1468,7 @@ if (!app.requestSingleInstanceLock()) {
       onChange: (tunnel) => {
         send('remote', tunnel);
         pollStatus();
+        checkCloudVersion();
         if (tunnel.state === 'open' && !SMOKE) resumeTakes(); // runs that finished while the link was down
       },
     });

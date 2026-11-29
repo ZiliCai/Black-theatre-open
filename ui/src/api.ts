@@ -143,7 +143,9 @@ export type SetupReport = { at: number; ok: boolean; checks: { id: string; label
 export type CloudLink = 'instance' | 'deepseek' | 'autodl' | 'recharge' | 'comfyui' | 'pluginsDoc' | 'modelsDoc';
 // What the cloud installer is doing between stages (seconds are the instance's own clock).
 export type SetupActivity = { label: string; detail: string; bytes: number; rate: number; updated: number; clock: number };
-export type SetupState = { report?: SetupReport; activity?: SetupActivity; since?: number; historical?: boolean; phase?: string; video?: boolean; modelsOnly?: boolean; download?: DownloadStats; status: 'idle' | 'running' | 'ready' | 'downloaded' | 'done' | 'attention' | 'failed'; message: string; gpu?: string; space?: string; preview?: string };
+export type SetupState = { report?: SetupReport; activity?: SetupActivity; since?: number; historical?: boolean; phase?: string; video?: boolean; modelsOnly?: boolean; outdated?: boolean; download?: DownloadStats; status: 'idle' | 'running' | 'ready' | 'downloaded' | 'done' | 'attention' | 'failed'; message: string; gpu?: string; space?: string; preview?: string };
+export type UpdateInfo = { current: string; latest: { version: string; name: string; url: string } | null; checkedAt: number; error: string };
+export type CloudStale = { id: string; name: string } | null;
 export type RemotePayload = { setupWatch?: { id: string; profile: string; upscale: boolean }; ok: true; target: string; servers: RemoteServer[]; tunnel: Tunnel };
 export type ServerTest = { ok: boolean; message?: string; steps: { label: string; ok: boolean; detail: string }[] };
 export type Alert = { title: string; sub: string; count?: number } | null;
@@ -167,6 +169,8 @@ type Bridge = {
   cloudInstall: Fn<{ login: string; password: string; apiKey: string; profile: string; modelsOnly: boolean }, Result>;
   autodlStart: Fn<{ id: string; profile: string; upscale: boolean; modelsOnly: boolean }, Result>;
   autodlStatus: Fn<{ id: string; retest?: boolean }, SetupState>;
+  cloudStale: Fn<void, CloudStale>;
+  updateGet: Fn<void, UpdateInfo>; updateCheck: Fn<void, UpdateInfo>; updateOpen: Fn<void, void>;
   remoteGet: Fn<void, RemotePayload>; remoteSave: Fn<RemoteServer, (RemotePayload & { saved: string }) | { ok: false; message: string }>;
   remoteDelete: Fn<{ id: string }, RemotePayload | { ok: false; message: string }>;
   remoteUse: Fn<{ id: string }, RemotePayload | { ok: false; message: string }>;
@@ -248,6 +252,8 @@ type Bridge = {
   onAlert: (cb: (a: Alert) => void) => () => void;
   onQueue: (cb: (q: QueueSnapshot) => void) => () => void;
   onNotice: (cb: (n: { message: string }) => void) => () => void;
+  onUpdate: (cb: (u: UpdateInfo) => void) => () => void;
+  onCloudStale: (cb: (c: CloudStale) => void) => () => void;
 };
 
 declare global {

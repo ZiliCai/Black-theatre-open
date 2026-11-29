@@ -38,7 +38,9 @@ export function SetupProgress({ state, offline }: { state: SetupState; offline: 
   const title = state.historical ? '上次自检结果' : state.status === 'downloaded' ? '模型已就绪' : completed ? '自检通过'
     : state.status === 'attention' ? '自检需要处理' : stage < 0 ? '配置进度' : steps[stage][1];
   // Only states that ask the user to act get a sentence of their own.
-  const next = state.status === 'downloaded' ? '到 AutoDL 控制台关机，改用有卡模式开机，再点「重新配置…」取消勾选无卡模式并开始验收。已下载的模型直接复用。'
+  const next = state.outdated && !state.historical && (completed || state.status === 'attention')
+    ? '软件升级后，这台实例上的出片环境还是旧版，新功能可能用不了。点「重新配置…」再点「重新配置并验收」更新，已下载的模型会复用，约需十几分钟到半小时。'
+    : state.status === 'downloaded' ? '到 AutoDL 控制台关机，改用有卡模式开机，再点「重新配置…」取消勾选无卡模式并开始验收。已下载的模型直接复用。'
     : completed ? '选择或新建剧本项目后即可出图' + (state.video ? '和出片' : '') + '，使用时保持实例开机。'
     : state.status === 'attention' ? '修复提示中的问题后，点「重新自检」复查。'
     : state.status === 'failed' ? '可以在「重新配置…」里重试，已下载的文件会复用。'

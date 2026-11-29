@@ -63,10 +63,62 @@ function recipe(root, profile, upscale = false, modelsOnly = false) {
   return { workflows, nodes, plugins: [...plugins].sort(), image: image.workflow, video, ...(modelsOnly ? { modelsOnly: true } : {}) };
 }
 
+async function listFiles(dir, rel = '') {
+  const out = [];
+  const entries = await fs.readdir(path.join(dir, rel), { withFileTypes: true });
+  for (const e of entries) {
+    if (e.name === '__pycache__' || e.name === '.git' || e.name === '.DS_Store' || e.name.endsWith('.pyc')) continue;
+    const child = rel ? rel + '/' + e.name : e.name;
+    if (e.isDirectory()) out.push(...await listFiles(dir, child));
+    else if (e.isFile()) out.push(child);
+  }
+  return out;
+}
+
+// What a finished cloud installation depends on: the installer scripts, the model list, the plugins it copies
+// and the nodes it checks. Recorded on the instance, so a newer app can tell that the instance needs a rerun.
+// Workflow parameters and the acceptance prompts are left out: changing them needs nothing new on the cloud.
+const prints = new Map();
+function fingerprint(root, profile, upscale = false) {
+  const key = JSON.stringify([root, profile, upscale === true]);
+  if (!prints.has(key)) {
+    const task = (async () => {
+      const plan = recipe(root, profile, upscale === true);
+      const hash = crypto.createHash('sha256');
+      hash.update(JSON.stringify({ workflows: plan.workflows, nodes: plan.nodes, plugins: plan.plugins }));
+      for (const dir of ['autodl', ...plan.plugins.map((name) => 'comfyui-plugins/' + name)]) {
+        // Installed builds ship only these from autodl/ (electron-builder.yml).
+        const files = (await listFiles(path.join(root, dir)))
+          .filter((f) => dir !== 'autodl' || (!f.includes('/') && (f.endsWith('.py') || f === 'models.json'))).sort();
+        for (const file of files) {
+          const bytes = await fs.readFile(path.join(root, dir, file));
+          hash.update(`\0${dir}/${file}\0${bytes.length}\0`);
+          hash.update(bytes);
+        }
+      }
+      return hash.digest('hex');
+    })();
+    prints.set(key, task);
+    task.catch(() => prints.delete(key));
+  }
+  return prints.get(key);
+}
+
+// True when an accepted installation was made by an app whose cloud files differ from this one's.
+// An installation from before fingerprints existed counts as outdated.
+async function outdated(root, state) {
+  if (!state || state.status !== 'ready') return false;
+  const o = state.options;
+  if (typeof state.fingerprint !== 'string' || !o || !Object.hasOwn(PROFILES, o.profile)) return true;
+  return state.fingerprint !== await fingerprint(root, o.profile, o.upscale === true);
+}
+
 async function makeBundle(root, options) {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'bbt-autodl-'));
   try {
     const plan = recipe(root, options.profile, options.upscale, options.modelsOnly === true);
+    plan.options = { profile: options.profile, upscale: options.upscale === true };
+    plan.fingerprint = await fingerprint(root, options.profile, options.upscale);
     const json = path.join(tmp, 'recipe.json');
     await fs.writeFile(json, JSON.stringify(plan));
     await fs.utimes(json, 0, 0);
@@ -141,4 +193,4 @@ async function collect(state, localPort, directory) {
   return name;
 }
 
-module.exports = { recipe, launch, status, collect, remoteDir };
+module.exports = { recipe, launch, status, collect, remoteDir, fingerprint, outdated };

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, type Loose } from '../../api';
+import { api, type Loose, type UpdateInfo } from '../../api';
 import { Button, Field, Icon, TextInput, useToast } from '../../components';
 import { UsageCard } from './UsageCard';
 
@@ -101,6 +101,35 @@ export function GeneralTab({ onValidation }: { onValidation: (errors: string[]) 
         </div>
       </div>
       <UsageCard />
+      <VersionCard />
+    </div>
+  );
+}
+
+// This copy's version, and a way to look for a newer one when the check at launch could not reach GitHub.
+function VersionCard() {
+  const [info, setInfo] = useState<UpdateInfo | null>(null);
+  const [checking, setChecking] = useState(false);
+  useEffect(() => {
+    void api.updateGet().then(setInfo);
+    return api.onUpdate(setInfo);
+  }, []);
+  if (!info) return null;
+  const latest = info.latest;
+  const result = latest ? `有新版本 ${latest.version}` : info.error ? info.error : info.checkedAt ? '已经是最新版本' : '';
+  return (
+    <div className="card" id="version-card">
+      <h3>软件版本<span className={`tag ${latest ? 'acc' : ''}`}>{info.current}</span></h3>
+      <p className="muted">升级方法：下载新的安装包，先关掉软件再运行它，直接覆盖安装。设置、密钥和剧本项目都会保留。如果新版改了云端出片环境，软件会提示到「远程 GPU」重新配置一次，已下载的模型会复用。</p>
+      {result ? <p className={info.error && !latest ? 'errors' : 'muted'} role="status">{result}</p> : null}
+      <div className="row">
+        <Button size="sm" disabled={checking} onClick={async () => {
+          setChecking(true);
+          try { setInfo(await api.updateCheck()); } finally { setChecking(false); }
+        }}><Icon name="refresh" />{checking ? '正在检查…' : '检查更新'}</Button>
+        {latest ? <Button size="sm" variant="primary" onClick={() => api.updateOpen()}>下载 {latest.version}</Button> : null}
+        <Button size="sm" variant="ghost" onClick={() => api.updateOpen()}>打开发布页</Button>
+      </div>
     </div>
   );
 }

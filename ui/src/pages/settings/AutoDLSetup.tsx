@@ -8,6 +8,7 @@ import { Button, Pill } from '../../components';
 function summary(state: SetupState | null, watching: boolean): { tone: 'ok' | 'warn' | 'bad' | 'muted'; text: string } {
   if (!state) return watching ? { tone: 'muted', text: '读取中' } : { tone: 'muted', text: '未配置' };
   if (state.historical) return { tone: 'muted', text: '离线' };
+  if (state.outdated && (state.status === 'done' || state.status === 'attention')) return { tone: 'warn', text: '需要更新' };
   switch (state.status) {
     case 'done': return { tone: 'ok', text: '可以使用' };
     case 'downloaded': return { tone: 'ok', text: '模型已就绪' };
