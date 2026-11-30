@@ -7,7 +7,16 @@ import { Onboarding } from './Onboarding';
 import { useApp } from '../../shell/context';
 
 const BLANK: RemoteServer = {
-  id: '', name: '', host: '', port: 22, user: '', keyFile: '', comfyPort: 8188, startCommand: '', modelSwaps: {},
+  id: '', name: '', host: '', port: 22, user: '', keyFile: '', comfyPort: 8188, startCommand: '', modelSwaps: {}, note: '', lastSeen: 0,
+};
+
+// "今天 19:01", "11/27 08:30", or "从没连上过": a released instance shows up as long unreachable.
+const seen = (ms: number) => {
+  if (!ms) return '从没连上过';
+  const d = new Date(ms);
+  const hm = d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+  const days = Math.floor((new Date().setHours(0, 0, 0, 0) - new Date(ms).setHours(0, 0, 0, 0)) / 86400000);
+  return '上次连上 ' + (days === 0 ? '今天 ' + hm : days === 1 ? '昨天 ' + hm : `${d.getMonth() + 1}/${d.getDate()} ${hm}（${days} 天前）`);
 };
 
 // "本机文件名 => 服务器文件名", one per line, both ways
@@ -92,8 +101,10 @@ export function RemoteTab() {
                     {s.name}
                     {active && TUNNEL[t.state] ? <span className={`tag ${t.state === 'open' ? 'ok' : t.state === 'down' ? 'bad' : ''}`}>{TUNNEL[t.state]}</span> : null}
                   </strong>
+                  {s.note ? <span className="t-note">{s.note}</span> : null}
                   <span className="muted path">{s.user}@{s.host}:{s.port} · ComfyUI 端口 {s.comfyPort}
                     {active && status?.remote && status.state === 'running' && status.deviceName ? ` · ${status.deviceName}` : ''}</span>
+                  <span className="muted t-seen">{active && t.state === 'open' ? '已连上' : seen(s.lastSeen)}</span>
                   {active && t.state === 'down' && t.message ? <span className="t-error">{t.message}</span> : null}
                   {active && (t.state === 'down' || status?.state === 'remote-stopped') ? <div className="t-actions">
                     {t.state === 'down' ? <Button size="sm" onClick={async () => setData(await api.remoteRetry())}><Icon name="refresh" />重新连接</Button> : null}
@@ -135,6 +146,9 @@ export function RemoteTab() {
             <Field label="钥匙文件" hint="留空就用 ssh 默认的钥匙。钥匙要先登记到服务器上"><TextInput id="srv-key" value={editing.keyFile} placeholder="C:\Users\你\.ssh\id_ed25519" onChange={(e) => setEditing({ ...editing, keyFile: e.target.value })} /></Field>
             <Field label="服务器上 ComfyUI 的端口"><TextInput id="srv-comfy-port" type="number" value={editing.comfyPort} onChange={(e) => setEditing({ ...editing, comfyPort: Number(e.target.value) })} /></Field>
           </div>
+          <Field label="备注" hint="写给自己看，比如：西北B区 4090 主力机、11/28 克隆、已释放">
+            <TextInput id="srv-note" maxLength={200} value={editing.note} onChange={(e) => setEditing({ ...editing, note: e.target.value })} />
+          </Field>
           <Field label="启动 ComfyUI 的命令" hint="在服务器上运行，要能在 SSH 断开后继续跑（比如放进 tmux）。留空就只能到服务器上手动启动">
             <TextArea id="srv-start" rows={2} value={editing.startCommand} onChange={(e) => setEditing({ ...editing, startCommand: e.target.value })} />
           </Field>

@@ -30,6 +30,7 @@ export function Onboarding({ mode, onClose }: { mode: 'first-run' | 'add'; onClo
   const [step, setStep] = useState<Step>(steps[0].id);
   const [login, setLogin] = useState('');
   const [password, setPassword] = useState('');
+  const [note, setNote] = useState('');
   const [modelsOnly, setModelsOnly] = useState(false);
   const [key, setKey] = useState('');
   const [keySaved, setKeySaved] = useState(false);
@@ -71,7 +72,7 @@ export function Onboarding({ mode, onClose }: { mode: 'first-run' | 'add'; onClo
     setError('');
     setSubmitting(true);
     try {
-      const result = api.cloudInstall({ login: login.trim(), password, apiKey: key, profile, modelsOnly });
+      const result = api.cloudInstall({ login: login.trim(), password, apiKey: key, profile, modelsOnly, note: note.trim() });
       setPassword('');
       const response = await result;
       if (!response.ok) throw new Error(response.message);
@@ -103,6 +104,8 @@ export function Onboarding({ mode, onClose }: { mode: 'first-run' | 'add'; onClo
     {login.trim() && !loginOk && <p className="ob-warn">请粘贴控制台里完整的一行，例如 ssh -p 12345 root@connect.xxx.seetacloud.com</p>}
     <Field label="实例密码" hint="只用于第一次登记本机密钥，不会保存"><TextInput disabled={busy} type="password"
       autoComplete="off" id="welcome-password" value={password} onChange={(e) => setPassword(e.target.value)} /></Field>
+    <Field label="备注（可不填）" hint="方便以后分清实例，比如：西北B区 4090、从 A 实例克隆"><TextInput disabled={busy} maxLength={200}
+      id="welcome-note" value={note} onChange={(e) => setNote(e.target.value)} /></Field>
     <label className="check ob-check"><input type="checkbox" id="welcome-models-only" checked={modelsOnly} disabled={busy}
       onChange={(e) => setModelsOnly(e.target.checked)} /> 实例以无卡模式开机：先只下载模型</label>
     <p className="ob-hint">模型约 66 GiB，下载要一两个小时。用「无卡模式开机」下载按低价计费，下完再换有卡模式验收。</p>

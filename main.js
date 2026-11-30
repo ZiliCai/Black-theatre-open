@@ -179,11 +179,29 @@ async function pollStatus() {
     lastStatus = s;
     send('status', s);
     if (exitWatcher.observe(s.state)) raise(exitAlert(Date.now()));
+    autoStartRemote(s);
   } catch (e) {
     send('status', { state: 'error', message: `读取状态失败:${e.message}` });
   } finally {
     polling = false;
   }
+}
+
+// After an AutoDL boot the instance's ComfyUI is never running: start it once each time the link comes up,
+// instead of making the user find the button. Not while an installation on it is still running.
+let autoStartFor = '';
+function autoStartRemote(s) {
+  const server = remoteTarget && remoteTarget.server();
+  if (!server || SMOKE || s.state !== 'remote-stopped' || !server.startCommand) return;
+  const scope = selfcheck.endpoint(server);
+  const watch = config.setupWatch;
+  if (autoStartFor === scope || (watch && watch.id === server.id && watch.pending)) return;
+  autoStartFor = scope;
+  send('notice', { message: '实例已连上，正在自动启动服务器上的 ComfyUI，一两分钟后就能出片…' });
+  remoteTarget.startComfy().then((r) => {
+    if (!r.noop) send('notice', { message: r.message, tone: r.ok ? 'ok' : 'bad' });
+    pollStatus();
+  }).catch((e) => send('notice', { message: '自动启动 ComfyUI 失败：' + e.message, tone: 'bad' }));
 }
 
 // ---------- error alert (the log itself is never shown) ----------
@@ -663,26 +681,69 @@ function registerIpc() {
     const scope = selfcheck.endpoint(server);
     if (staleChecked.has(scope)) return;
     staleChecked.add(scope);
-    autodl.status(server).then((s) => autodl.outdated(workflowRoot, s)).then((stale) => noteStale(server, stale))
+    autodl.status(server).then((s) => noteStale(server, autodl.outdated(s)))
       .catch(() => staleChecked.delete(scope)); // not reachable yet: try again on the next connection
   };
   ipcMain.handle('cloud:stale', () => cloudStale);
 
-  // A newer release on GitHub. Checked once a launch; the user installs it by hand.
+  // Newer releases (src/app-update.js): checked once a launch from the mirrors, then GitHub. Downloading and
+  // installing wait for the user; the installer replaces this copy in place and starts the new one.
   let updateInfo = null;
+  let updateDownload = { state: 'idle', received: 0, total: 0, source: '', file: '', error: '' };
+  const updateDir = () => path.join(app.getPath('userData'), 'updates');
+  const canSelfInstall = app.isPackaged && process.platform === 'win32';
+  const updatePayload = () => ({ ...(updateInfo || { current: pkg.version, latest: null, checkedAt: 0, error: '' }),
+    download: updateDownload, canInstall: canSelfInstall });
+  const publishUpdate = () => send('update', updatePayload());
   async function checkUpdate() {
     try {
-      updateInfo = { ...(await appUpdate.checkForUpdate({ current: pkg.version, fetch: net.fetch })), error: '' };
+      updateInfo = await appUpdate.checkForUpdate({ current: pkg.version, fetch: net.fetch,
+        mirrors: appUpdate.mirrorList(pkg.blackbox && pkg.blackbox.updateMirrors) });
+      if (updateInfo.error) updateInfo.error = '连不上更新源（' + updateInfo.error + '）';
     } catch (e) {
-      updateInfo = { current: pkg.version, latest: null, checkedAt: Date.now(), error: '连不上 GitHub：' + e.message };
+      updateInfo = { current: pkg.version, latest: null, checkedAt: Date.now(), error: '检查更新失败：' + e.message };
     }
-    send('update', updateInfo);
-    return updateInfo;
+    // A different version than the one downloaded: start over.
+    if (updateDownload.state !== 'idle' && updateDownload.version !== updateInfo.latest?.version && updateDownload.state !== 'downloading') {
+      updateDownload = { state: 'idle', received: 0, total: 0, source: '', file: '', error: '' };
+    }
+    publishUpdate();
+    return updatePayload();
   }
-  ipcMain.handle('update:get', () => updateInfo || { current: pkg.version, latest: null, checkedAt: 0, error: '' });
+  ipcMain.handle('update:get', () => updatePayload());
   ipcMain.handle('update:check', () => checkUpdate());
   ipcMain.handle('update:open', () => shell.openExternal(updateInfo?.latest?.url || appUpdate.PAGE + 'latest'));
-  if (!SMOKE) setTimeout(() => { checkUpdate().catch(() => {}); }, 5000);
+  ipcMain.handle('update:download', () => {
+    const latest = updateInfo?.latest;
+    if (!latest || !latest.installable) return { ok: false, message: '这个版本只能到发布页手动下载' };
+    if (updateDownload.state === 'downloading' || updateDownload.state === 'ready') return { ok: true };
+    updateDownload = { state: 'downloading', version: latest.version, received: 0, total: latest.installer.size, source: '', file: '', error: '' };
+    publishUpdate();
+    let last = 0;
+    appUpdate.downloadInstaller({ latest, fetch: net.fetch, dir: updateDir(), onProgress: (p) => {
+      updateDownload = { ...updateDownload, ...p };
+      if (Date.now() - last > 400) { last = Date.now(); publishUpdate(); }
+    } }).then((file) => { updateDownload = { ...updateDownload, state: 'ready', received: updateDownload.total, file }; })
+      .catch((e) => { updateDownload = { ...updateDownload, state: 'failed', error: e.message }; })
+      .finally(publishUpdate);
+    return { ok: true };
+  });
+  ipcMain.handle('update:install', () => {
+    if (updateDownload.state !== 'ready' || !updateDownload.file) return { ok: false, message: '安装包还没下载好' };
+    if (!canSelfInstall) return { ok: false, message: '从源码运行的副本不能自动安装，请用 git 更新' };
+    if (generationQueue && generationQueue.busy()) {
+      return { ok: false, message: `还有 ${generationQueue.snapshot().jobs.length} 个任务在排队或生成，等完成或取消后再安装` };
+    }
+    // The installer waits for this app to exit, replaces it and starts the new version (--force-run).
+    const child = require('node:child_process').spawn(updateDownload.file, appUpdate.INSTALL_ARGS, { detached: true, stdio: 'ignore', windowsHide: true });
+    child.unref();
+    setTimeout(() => app.quit(), 500);
+    return { ok: true };
+  });
+  if (!SMOKE) {
+    appUpdate.cleanDownloads(updateDir(), pkg.version);
+    setTimeout(() => { checkUpdate().catch(() => {}); }, 5000);
+  }
 
   let welcomeMessage = '';
   ipcMain.handle('cloud:info', async () => ({
@@ -700,7 +761,7 @@ function registerIpc() {
     }
     return true;
   });
-  ipcMain.handle('cloud:install', async (_e, { login, password, apiKey, profile, modelsOnly } = {}) => {
+  ipcMain.handle('cloud:install', async (_e, { login, password, apiKey, profile, modelsOnly, note } = {}) => {
     if (welcomeMessage) return { ok: false, message: '首次配置正在进行中。' };
     try {
       const busy = queueBlocksSwitch();
@@ -717,13 +778,14 @@ function registerIpc() {
       if (blocked) return blocked;
       const existing = config.servers.find((s) => s.host === endpoint.host && s.port === endpoint.port && s.user === endpoint.user);
       const server = normalizeServer({ id: 'srv-' + crypto.randomUUID(), name: 'AutoDL · ' + endpoint.host,
-        comfyPort: 8188, ...existing, ...loginServer });
+        comfyPort: 8188, ...existing, ...loginServer, ...(String(note || '').trim() ? { note } : {}), lastSeen: Date.now() });
       const servers = [...config.servers.filter((s) => s.id !== server.id), server];
       const setupWatch = { id: server.id, profile, upscale: false, modelsOnly: modelsOnly === true, pending: true, requiresChat: true, endpoint: selfcheck.endpoint(server) };
       setLlmSecret(key);
       saveRemote({ servers, target: server.id, llm: { ...config.llm, ...llm }, cloudWelcome: 'pending' });
       welcomeMessage = '正在上传安装包并启动云端自检…';
-      await autodl.launch(server, workflowRoot, setupWatch);
+      // A clone of an accepted instance (data disk included) only gets checked, not set up again.
+      await autodl.launch(server, workflowRoot, { ...setupWatch, quick: true });
       // An older run on the same port must not complete this onboarding if the upload fails.
       applyConfig({ setupWatch, cloudWelcome: 'watch',
         ...(profile === 'image' || config.target !== server.id ? {} : { workflowTemplate: profile === 'wenwu' ? 'minimax-h3-wenwu-cont' : 'minimax-h3-hybrid' }) });
@@ -768,7 +830,7 @@ function registerIpc() {
       return { status: 'attention', phase: 'selfcheck', historical: true, video: cached.preview.endsWith('.mp4'), report: cached,
         message: '当前无法连接实例。以下为上次自检记录，开机并连接后可以重新自检。' };
     }
-    const stale = await autodl.outdated(workflowRoot, s).catch(() => false);
+    const stale = autodl.outdated(s);
     noteStale(server, stale);
     const view = { status: s.status, phase: s.phase, message: s.message, gpu: s.gpu, space: s.space, download: s.download, activity: s.activity, since: s.since, video: s.video, modelsOnly: s.modelsOnly === true, outdated: stale };
     if (s.status !== 'ready') {
@@ -798,6 +860,11 @@ function registerIpc() {
     const cached = config.setupReports?.[id];
     if (checking.has(scope) || watchFor(server) !== watch) return checkingView;
     if (!retest && cached?.scope === scope && cached.run === s.run) {
+      // The same instance connected again and only re-checked: nothing more to wait for.
+      if (watch?.pending && config.setupWatch === watch) {
+        applyConfig({ setupWatch: { ...watch, pending: false }, ...(cached.ok && config.cloudWelcome === 'watch' ? { cloudWelcome: 'complete' } : {}) });
+        saveConfig(configFile, config);
+      }
       return { ...view, preview, phase: 'selfcheck', report: cached, status: cached.ok ? 'done' : 'attention',
         message: cached.ok ? '自检通过，可以开始使用已验证的功能。' : '配置已安装，部分功能需要处理。修复后可单独重新自检。' };
     }
@@ -1437,6 +1504,14 @@ if (!app.requestSingleInstanceLock()) {
       config.cloudWelcome = 'pending';
       saveConfig(configFile, config);
     }
+    // First start after an update (by hand or by the in-app installer): say that it worked and nothing was lost.
+    if (!SMOKE && config.lastRunVersion !== pkg.version) {
+      if (!freshInstall && !startupNotice) {
+        startupNotice = `已更新到 ${pkg.version}${config.lastRunVersion ? `（原来是 ${config.lastRunVersion}）` : ''}。设置、密钥、服务器和剧本项目都已保留。`;
+      }
+      config.lastRunVersion = pkg.version;
+      saveConfig(configFile, config);
+    }
     runtime = createRuntime({ getConfig: () => config });
     workflowService = createWorkflowService({
       getTemplateDir: () => {
@@ -1467,6 +1542,12 @@ if (!app.requestSingleInstanceLock()) {
       getConfig: () => config,
       onChange: (tunnel) => {
         send('remote', tunnel);
+        if (tunnel.state !== 'open') autoStartFor = ''; // the next connection starts it again if needed
+        const reached = tunnel.state === 'open' && remoteTarget && remoteTarget.server();
+        if (reached && !SMOKE) { // remembered so a released instance shows as long unreachable
+          applyConfig({ servers: config.servers.map((p) => (p.id === reached.id ? { ...p, lastSeen: Date.now() } : p)) });
+          saveConfig(configFile, config);
+        }
         pollStatus();
         checkCloudVersion();
         if (tunnel.state === 'open' && !SMOKE) resumeTakes(); // runs that finished while the link was down

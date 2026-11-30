@@ -75,42 +75,36 @@ async function listFiles(dir, rel = '') {
   return out;
 }
 
-// What a finished cloud installation depends on: the installer scripts, the model list, the plugins it copies
-// and the nodes it checks. Recorded on the instance, so a newer app can tell that the instance needs a rerun.
-// Workflow parameters and the acceptance prompts are left out: changing them needs nothing new on the cloud.
-const prints = new Map();
-function fingerprint(root, profile, upscale = false) {
-  const key = JSON.stringify([root, profile, upscale === true]);
-  if (!prints.has(key)) {
-    const task = (async () => {
-      const plan = recipe(root, profile, upscale === true);
-      const hash = crypto.createHash('sha256');
-      hash.update(JSON.stringify({ workflows: plan.workflows, nodes: plan.nodes, plugins: plan.plugins }));
-      for (const dir of ['autodl', ...plan.plugins.map((name) => 'comfyui-plugins/' + name)]) {
-        // Installed builds ship only these from autodl/ (electron-builder.yml).
-        const files = (await listFiles(path.join(root, dir)))
-          .filter((f) => dir !== 'autodl' || (!f.includes('/') && (f.endsWith('.py') || f === 'models.json'))).sort();
-        for (const file of files) {
-          const bytes = await fs.readFile(path.join(root, dir, file));
-          hash.update(`\0${dir}/${file}\0${bytes.length}\0`);
-          hash.update(bytes);
-        }
-      }
-      return hash.digest('hex');
-    })();
-    prints.set(key, task);
-    task.catch(() => prints.delete(key));
+// Raise by one when instances set up by an older app must run the setup again (a new plugin, model or
+// runtime they need). Only a raise asks users to do it, so a change the cloud does not care about costs them
+// nothing. test/autodl-setup.test.js pins the cloud files, so a change to them cannot go unnoticed.
+// Instances set up before this number existed (v2.1.5 and earlier) count as 1.
+const CLOUD_VERSION = 1;
+
+// One digest over everything an installation takes from this app: installer scripts, model list, every plugin.
+// Line endings are left out, so a Windows checkout reads the same as the published files. `tracked` (paths from
+// `git ls-files`) leaves out files a local run left in the plugin folders; without it every file counts.
+async function cloudFiles(root, tracked = null) {
+  const hash = crypto.createHash('sha256');
+  const all = tracked ? [...tracked] : [
+    ...(await listFiles(path.join(root, 'autodl'))).map((f) => 'autodl/' + f),
+    ...(await listFiles(path.join(root, 'comfyui-plugins'))).map((f) => 'comfyui-plugins/' + f),
+  ];
+  const files = all.filter((f) => /^autodl\/([^/]+\.py|models\.json)$/.test(f) || /^comfyui-plugins\/[^/]+\//.test(f))
+    .filter((f) => !/(^|\/)(__pycache__|\.git|\.DS_Store)(\/|$)|\.pyc$/.test(f)).sort();
+  for (const file of files) {
+    const text = (await fs.readFile(path.join(root, file))).toString('latin1').replace(/\r\n/g, '\n');
+    hash.update(`\0${file}\0`);
+    hash.update(text, 'latin1');
   }
-  return prints.get(key);
+  return hash.digest('hex');
 }
 
-// True when an accepted installation was made by an app whose cloud files differ from this one's.
-// An installation from before fingerprints existed counts as outdated.
-async function outdated(root, state) {
+// True when an accepted installation was made with an older cloud version than this app's.
+function outdated(state) {
   if (!state || state.status !== 'ready') return false;
-  const o = state.options;
-  if (typeof state.fingerprint !== 'string' || !o || !Object.hasOwn(PROFILES, o.profile)) return true;
-  return state.fingerprint !== await fingerprint(root, o.profile, o.upscale === true);
+  const version = Number.isInteger(state.cloudVersion) ? state.cloudVersion : 1;
+  return version < CLOUD_VERSION;
 }
 
 async function makeBundle(root, options) {
@@ -118,7 +112,9 @@ async function makeBundle(root, options) {
   try {
     const plan = recipe(root, options.profile, options.upscale, options.modelsOnly === true);
     plan.options = { profile: options.profile, upscale: options.upscale === true };
-    plan.fingerprint = await fingerprint(root, options.profile, options.upscale);
+    plan.cloudVersion = CLOUD_VERSION;
+    // From the connect wizard: a disk that already passed with the same setup is only checked (a clone).
+    if (options.quick === true) plan.quick = true;
     const json = path.join(tmp, 'recipe.json');
     await fs.writeFile(json, JSON.stringify(plan));
     await fs.utimes(json, 0, 0);
@@ -193,4 +189,4 @@ async function collect(state, localPort, directory) {
   return name;
 }
 
-module.exports = { recipe, launch, status, collect, remoteDir, fingerprint, outdated };
+module.exports = { recipe, launch, status, collect, remoteDir, cloudFiles, outdated, CLOUD_VERSION };

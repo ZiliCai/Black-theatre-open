@@ -822,8 +822,7 @@ async function runSmoke(h) {
     const runId = 'c'.repeat(32);
     const imageBytes = fs.readFileSync(path.join(FIXTURES, 'media', 'sample.png'));
     let ready = false;
-    let current = false; // the accepted installation carries this app's cloud fingerprint
-    const print = await autodl.fingerprint(__dirname, 'image');
+    let current = false; // the accepted installation was made with this app's cloud version
     let stalled = 4;
     let launches = 0;
     let chatChecks = 0;
@@ -846,7 +845,7 @@ async function runSmoke(h) {
     autodl.status = async () => ready ? {
       status: 'ready', phase: 'transfer', file: 'ref/bbt_acceptance_' + runId + '_00001.png', run: runId,
       sha256: require('node:crypto').createHash('sha256').update(imageBytes).digest('hex'), bytes: imageBytes.length, video: false,
-      ...(current ? { fingerprint: print, options: { profile: 'image', upscale: false } } : {}),
+      cloudVersion: current ? autodl.CLOUD_VERSION : autodl.CLOUD_VERSION - 1,
     } : { status: 'running', phase: 'models', video: false, message: '正在下载测试模型', since: Date.now() / 1000 - 600,
       download: { total: 8 * 2 ** 30, saved: 2 * 2 ** 30, rate: 8 * 2 ** 20, updated: Date.now() / 1000 },
       activity: { label: '下载 Python 依赖', detail: 'opencv_python_headless（63.7 MB）', bytes: 780 * 2 ** 20, rate: 500 * 1024,
@@ -864,6 +863,7 @@ async function runSmoke(h) {
     await waitFor("!!document.getElementById('welcome-login')", 3000, 'the instance step');
     await typeInto('#welcome-login', 'ssh -p 1 root@smoke.seetacloud.com');
     await typeInto('#welcome-password', samplePassword);
+    await typeInto('#welcome-note', '西北B区 4090 主力机');
     await shot('cloud-welcome-instance');
     await click('#onboard-next');
     await waitFor("!!document.getElementById('welcome-key')", 3000, 'the DeepSeek step');
@@ -903,29 +903,48 @@ async function runSmoke(h) {
     await waitFor("document.querySelector('.setup-progress')?.textContent.includes('已完成全部阶段') && !!document.querySelector('#tab-remote img')", 13000, 'retest succeeds without reinstalling');
     check.equal(chatChecks, 2);
     await shot('cloud-selfcheck');
+    // The note typed while connecting tells this instance apart; so does when it was last reached.
+    await waitFor("document.querySelector('.target-list .t-note')?.textContent === '西北B区 4090 主力机' && /上次连上 今天|已连上/.test(document.querySelector('.target-list .t-seen')?.textContent)", 3000, 'the server note and last-connected time');
     check.equal(h.getConfig().cloudWelcome, 'complete');
     check.equal(launches, 1);
 
     // ---- an installation accepted by an older app asks for one more setup run ----
-    await waitFor("!!document.getElementById('cloud-stale-banner') && document.querySelector('#autodl-setup .c-pill')?.textContent.includes('需要更新') && document.querySelector('.setup-progress')?.textContent.includes('出片环境还是旧版')", 6000, 'an installation without this app\'s fingerprint is marked outdated');
+    await waitFor("!!document.getElementById('cloud-stale-banner') && document.querySelector('#autodl-setup .c-pill')?.textContent.includes('需要更新') && document.querySelector('.setup-progress')?.textContent.includes('出片环境还是旧版')", 6000, 'an installation from an older cloud version is marked outdated');
     await shot('cloud-stale');
     current = true;
     await click('#btn-setup-retest');
-    await waitFor("!document.getElementById('cloud-stale-banner') && !document.querySelector('#autodl-setup .c-pill')?.textContent.includes('需要更新') && document.querySelector('.setup-progress')?.textContent.includes('已完成全部阶段')", 13000, 'a matching fingerprint clears the outdated notice');
+    await waitFor("!document.getElementById('cloud-stale-banner') && !document.querySelector('#autodl-setup .c-pill')?.textContent.includes('需要更新') && document.querySelector('.setup-progress')?.textContent.includes('已完成全部阶段')", 13000, 'the current cloud version clears the outdated notice');
 
-    // ---- a newer release on GitHub: a banner and the version card, both only point to the download ----
+    // ---- a newer release: download and install in place when the release has latest.json, else a link ----
     await click('#set-tab-general');
     await waitFor("!!document.getElementById('version-card')", 3000, 'the version card');
     check.equal(await js("!!document.getElementById('update-banner')"), false, 'no update banner before the check finds one');
-    h.send('update', { current: '2.1.5', latest: { version: '9.0.0', name: '黑箱剧场 9.0.0 · 冒烟测试', url: 'https://github.com/ZiliCai/Black-theatre-open/releases/tag/v9.0.0' }, checkedAt: Date.now(), error: '' });
-    await waitFor("document.getElementById('update-banner')?.textContent.includes('新版本 9.0.0') && document.getElementById('version-card').textContent.includes('有新版本 9.0.0')", 3000, 'a newer release shows in the banner and the version card');
+    const installer = { name: 'BlackBox-Theater-Setup-9.0.0-x64.exe', size: 150 * 2 ** 20, sha256: 'a'.repeat(64) };
+    const offer = (latest, download = { state: 'idle', received: 0, total: 0, source: '', error: '' }) => h.send('update', {
+      current: '2.1.5', checkedAt: Date.now(), error: '', canInstall: true, download,
+      latest: { version: '9.0.0', name: '黑箱剧场 9.0.0 · 冒烟测试', notes: '', url: 'https://github.com/ZiliCai/Black-theatre-open/releases/tag/v9.0.0',
+        installable: true, installer, downloads: [{ source: '国内镜像', url: 'https://m.example/' + installer.name }], ...latest } });
+    offer({});
+    await waitFor("document.getElementById('update-banner')?.textContent.includes('新版本 9.0.0') && !!document.getElementById('btn-update-download') && document.getElementById('version-card').textContent.includes('有新版本 9.0.0')", 3000, 'an installable release offers 下载并安装');
     await shot('update-banner');
+    offer({}, { state: 'downloading', received: 68 * 2 ** 20, total: installer.size, source: '国内镜像', error: '' });
+    await waitFor("/正在下载 45%（68 \\/ 150 MB · 国内镜像）/.test(document.getElementById('update-banner')?.textContent) && !document.getElementById('btn-update-later')", 3000, 'download progress, and no way to hide it halfway');
+    await shot('update-downloading');
+    offer({}, { state: 'ready', received: installer.size, total: installer.size, source: '国内镜像', error: '' });
+    await waitFor("!!document.querySelector('#update-banner #btn-update-install')", 3000, 'a finished download offers 重启并安装');
+    await shot('update-ready');
+    offer({}, { state: 'failed', received: 0, total: installer.size, source: '', error: '下载失败（国内镜像：HTTP 404）' });
+    await waitFor("document.getElementById('update-banner')?.textContent.includes('HTTP 404') && document.getElementById('btn-update-download')?.textContent === '重新下载'", 3000, 'a failed download says why and can be retried');
+    // A release published without latest.json, or a copy run from source: only the release page.
+    offer({ installable: false, installer: null, downloads: [] });
+    await waitFor("!!document.querySelector('#update-banner #btn-update-open')", 3000, 'a link-only release');
     await click('#btn-update-later');
-    await waitFor("!document.getElementById('update-banner') && document.getElementById('version-card').textContent.includes('下载 9.0.0')", 3000, 'later hides only the banner');
+    await waitFor("!document.getElementById('update-banner') && document.getElementById('version-card').textContent.includes('下载新版')", 3000, 'later hides only the banner');
     await js("document.getElementById('version-card').scrollIntoView({ block: 'center' })");
     await shot('update-card');
-    h.send('update', { current: '2.1.5', latest: null, checkedAt: Date.now(), error: '连不上 GitHub：fetch failed' });
-    await waitFor("document.getElementById('version-card').textContent.includes('连不上 GitHub')", 3000, 'a failed check says why');
+    h.send('update', { current: '2.1.5', latest: null, checkedAt: Date.now(), error: '连不上更新源（GitHub：fetch failed）', canInstall: true,
+      download: { state: 'idle', received: 0, total: 0, source: '', error: '' } });
+    await waitFor("document.getElementById('version-card').textContent.includes('连不上更新源')", 3000, 'a failed check says why');
     await js("document.getElementById('version-card').scrollIntoView({ block: 'center' })");
     await shot('update-offline');
     report('SMOKE OK');

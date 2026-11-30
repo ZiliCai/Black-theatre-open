@@ -86,6 +86,10 @@ def core_requirements(core, target):
     return target
 
 
+# Runs a CUDA kernel, not just "is a GPU there": a clone on a newer card can see the GPU yet lack kernels for it.
+CUDA_PROBE = 'import torch,torchaudio; assert torch.cuda.is_available(); assert torch.ones(1,device="cuda").item() == 1'
+
+
 def environment(root, plugins):
     py = root / 'venv/bin/python'
     core = root / 'ComfyUI'
@@ -105,8 +109,13 @@ def environment(root, plugins):
         if req.is_file():
             requirements.append(req)
     stamp = root / 'environment.json'
-    version = {'core': CORE, 'bundle': BUNDLE.name, 'plugins': plugins}
-    if py.is_file() and stamp.is_file() and json.loads(stamp.read_text()) == version:
+    # By content, not by bundle: every upload is a new bundle, and an unchanged one must not reinstall.
+    wanted = hashlib.sha256()
+    for req in requirements:
+        wanted.update(req.read_bytes())
+    version = {'core': CORE, 'plugins': plugins, 'requirements': wanted.hexdigest()}
+    if (py.is_file() and stamp.is_file() and json.loads(stamp.read_text()) == version
+            and subprocess.run([str(py), '-c', CUDA_PROBE]).returncode == 0):
         return
     if not py.exists() or subprocess.run([str(py), '-m', 'pip', '--version']).returncode:
         if (3, 10) <= sys.version_info[:2] <= (3, 13):
@@ -136,7 +145,7 @@ def environment(root, plugins):
     reqs = [arg for req in requirements for arg in ('-r', req)]
     # Keep reusable dependency wheels on the data disk when a network failure interrupts pip.
     pip_install([py, '-m', 'pip', 'install', '--cache-dir', root / 'pip-cache', '-c', constraints, *reqs])
-    run([py, '-c', 'import torch,torchaudio; assert torch.cuda.is_available()'])
+    run([py, '-c', CUDA_PROBE])
     write_json(stamp, version)
 
 
@@ -242,9 +251,10 @@ def execute(root, port, state):
     recipe = json.loads((BUNDLE / 'recipe.json').read_text())
     catalog = json.loads((BUNDLE / 'autodl/models.json').read_text())
     state['video'] = bool(recipe.get('video'))
-    # Lets a newer app tell that this installation came from older cloud files.
-    state['fingerprint'] = recipe.get('fingerprint')
+    # Lets a newer app tell that this installation came from older cloud files (src/autodl-setup.js CLOUD_VERSION).
+    state['cloudVersion'] = recipe.get('cloudVersion', 1)
     state['options'] = recipe.get('options')
+    quick = bool(state.get('quick'))
     state['videoTemplate'] = next((w for w in recipe['workflows'] if w.startswith('minimax-h3-')), None)
     models_only = bool(recipe.get('modelsOnly'))
     state['modelsOnly'] = models_only
@@ -255,7 +265,8 @@ def execute(root, port, state):
         fp4 = False
         state.update(gpu='无卡模式 · 未检查 GPU，文本编码器按 INT8 下载', swaps={})
     else:
-        step('check', '正在检查 GPU、驱动和数据盘')
+        step('check', '这块数据盘上已有验收过的安装（克隆或重新连接），只检查显卡、运行环境和模型，不重新生成验收素材'
+             if quick else '正在检查 GPU、驱动和数据盘')
         try:
             gpu = subprocess.check_output(['nvidia-smi', '--query-gpu=name,memory.total,driver_version,compute_cap',
                                            '--format=csv,noheader,nounits', '--id=0'], text=True,
@@ -363,6 +374,13 @@ def execute(root, port, state):
             start(root, port)
             wait_ready(api, root)
             names = api.inspect(recipe, files)
+    if quick and state.get('file') and state.get('sha256') and state.get('bytes') and output_exists(api, state['file']):
+        # The acceptance clip from the original run is still on this disk: the card, its kernels, the nodes and
+        # the models were just checked, so a new four-second render would prove nothing more.
+        state.update(status='ready', phase='transfer', message='快速检查通过，沿用这块数据盘上的验收素材', managed=not external_service)
+        write_json(root / 'state.json', state)
+        return
+    state.pop('quick', None)
     step('image', '正在生成验收素材图')
     key = state['run']
     def persist():
@@ -409,6 +427,33 @@ def execute(root, port, state):
     write_json(root / 'state.json', state)
 
 
+def output_exists(api, file):
+    from urllib.parse import urlencode
+    check = urllib.request.Request(api.base + '/view?' + urlencode({
+        'type': 'output', 'filename': Path(file).name, 'subfolder': str(Path(file).parent)}), method='HEAD')
+    try:
+        with api.http.open(check, timeout=10):
+            return True
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return False
+        raise
+
+
+# A disk that already went through an accepted run, with the same workflows, plugins and cloud version
+# (a clone with its data disk, or the same instance connected again): check it instead of rebuilding it.
+def can_check_quickly(root, previous, recipe):
+    if not recipe.get('quick') or recipe.get('modelsOnly') or previous.get('status') != 'ready' or not previous.get('managed'):
+        return False
+    if previous.get('cloudVersion', 1) != recipe.get('cloudVersion', 1):
+        return False
+    try:
+        before = json.loads((root / 'bundles' / previous['bundle'] / 'recipe.json').read_text())
+    except (KeyError, OSError, ValueError):
+        return False
+    return (before.get('workflows'), before.get('plugins')) == (recipe.get('workflows'), recipe.get('plugins'))
+
+
 def owned_service(root):
     pid = root / 'service.pid'
     return pid.is_file() and (Path('/proc') / pid.read_text().strip() / 'cwd').resolve() == root / 'ComfyUI'
@@ -433,7 +478,8 @@ def main():
             return
         previous = json.loads(statefile.read_text()) if statefile.exists() else {}
         reuse = previous.get('bundle') == BUNDLE.name and previous.get('status') in ('failed', 'running')
-        state = previous if reuse else {'run': uuid.uuid4().hex}
+        quick = not reuse and can_check_quickly(root, previous, json.loads((BUNDLE / 'recipe.json').read_text()))
+        state = previous if reuse else {**previous, 'quick': True} if quick else {'run': uuid.uuid4().hex}
         state.pop('download', None)
         state.update(bundle=BUNDLE.name, status='running', phase='check', message='正在检查云机器')
         write_json(statefile, state)

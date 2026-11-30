@@ -134,7 +134,7 @@ export type Status = {
 // remote GPU servers, reached over SSH (src/remote-servers.js)
 export type RemoteServer = {
   id: string; name: string; host: string; port: number; user: string; keyFile: string;
-  comfyPort: number; startCommand: string; modelSwaps: Record<string, string>;
+  comfyPort: number; startCommand: string; modelSwaps: Record<string, string>; note: string; lastSeen: number;
 };
 export type Tunnel = { state: 'off' | 'connecting' | 'open' | 'down'; kind: string; message: string; port: number | null; serverId: string; since: number };
 export type DownloadStats = { total: number; saved: number; rate: number; updated: number };
@@ -144,7 +144,9 @@ export type CloudLink = 'instance' | 'deepseek' | 'autodl' | 'recharge' | 'comfy
 // What the cloud installer is doing between stages (seconds are the instance's own clock).
 export type SetupActivity = { label: string; detail: string; bytes: number; rate: number; updated: number; clock: number };
 export type SetupState = { report?: SetupReport; activity?: SetupActivity; since?: number; historical?: boolean; phase?: string; video?: boolean; modelsOnly?: boolean; outdated?: boolean; download?: DownloadStats; status: 'idle' | 'running' | 'ready' | 'downloaded' | 'done' | 'attention' | 'failed'; message: string; gpu?: string; space?: string; preview?: string };
-export type UpdateInfo = { current: string; latest: { version: string; name: string; url: string } | null; checkedAt: number; error: string };
+export type UpdateLatest = { version: string; name: string; notes: string; url: string; installable: boolean; installer: { name: string; size: number; sha256: string } | null; downloads: { source: string; url: string }[] };
+export type UpdateDownload = { state: 'idle' | 'downloading' | 'ready' | 'failed'; received: number; total: number; source: string; error: string };
+export type UpdateInfo = { current: string; latest: UpdateLatest | null; checkedAt: number; error: string; download: UpdateDownload; canInstall: boolean };
 export type CloudStale = { id: string; name: string } | null;
 export type RemotePayload = { setupWatch?: { id: string; profile: string; upscale: boolean }; ok: true; target: string; servers: RemoteServer[]; tunnel: Tunnel };
 export type ServerTest = { ok: boolean; message?: string; steps: { label: string; ok: boolean; detail: string }[] };
@@ -166,11 +168,11 @@ type Bridge = {
   openUI: Fn<void, void>; openLog: Fn<void, void>;
   cloudInfo: Fn<void, { busy: boolean; message: string; watching: boolean; keySaved: boolean }>;
   cloudOpen: Fn<CloudLink, void>; cloudSkip: Fn<void, boolean>;
-  cloudInstall: Fn<{ login: string; password: string; apiKey: string; profile: string; modelsOnly: boolean }, Result>;
+  cloudInstall: Fn<{ login: string; password: string; apiKey: string; profile: string; modelsOnly: boolean; note?: string }, Result>;
   autodlStart: Fn<{ id: string; profile: string; upscale: boolean; modelsOnly: boolean }, Result>;
   autodlStatus: Fn<{ id: string; retest?: boolean }, SetupState>;
   cloudStale: Fn<void, CloudStale>;
-  updateGet: Fn<void, UpdateInfo>; updateCheck: Fn<void, UpdateInfo>; updateOpen: Fn<void, void>;
+  updateGet: Fn<void, UpdateInfo>; updateCheck: Fn<void, UpdateInfo>; updateOpen: Fn<void, void>; updateDownload: Fn<void, Result>; updateInstall: Fn<void, Result>;
   remoteGet: Fn<void, RemotePayload>; remoteSave: Fn<RemoteServer, (RemotePayload & { saved: string }) | { ok: false; message: string }>;
   remoteDelete: Fn<{ id: string }, RemotePayload | { ok: false; message: string }>;
   remoteUse: Fn<{ id: string }, RemotePayload | { ok: false; message: string }>;
@@ -251,7 +253,7 @@ type Bridge = {
   onStatus: (cb: (s: Status) => void) => () => void;
   onAlert: (cb: (a: Alert) => void) => () => void;
   onQueue: (cb: (q: QueueSnapshot) => void) => () => void;
-  onNotice: (cb: (n: { message: string }) => void) => () => void;
+  onNotice: (cb: (n: { message: string; tone?: 'ok' | 'bad' }) => void) => () => void;
   onUpdate: (cb: (u: UpdateInfo) => void) => () => void;
   onCloudStale: (cb: (c: CloudStale) => void) => () => void;
 };

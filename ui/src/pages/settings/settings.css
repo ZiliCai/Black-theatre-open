@@ -102,6 +102,8 @@
 .target-list .t-main strong { display: flex; align-items: center; gap: var(--s2); font-size: var(--fs-md); }
 .target-list .t-main .path { font-size: var(--fs-xs); }
 .target-list .t-error { color: var(--bad); font-size: var(--fs-sm); }
+.target-list .t-note { font-size: var(--fs-sm); color: var(--text); overflow-wrap: anywhere; }
+.target-list .t-seen { font-size: var(--fs-xs); }
 .target-list .t-actions { display: flex; gap: var(--s2); margin-top: 4px; flex-wrap: wrap; }
 .target-list .t-side { display: flex; align-items: center; gap: var(--s1); flex-shrink: 0; }
 

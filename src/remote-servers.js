@@ -39,6 +39,10 @@ function normalizeServer(raw = {}) {
     comfyPort: portOf(raw.comfyPort, 8188),
     startCommand: typeof raw.startCommand === 'string' ? raw.startCommand.trim() : '',
     modelSwaps: swaps,
+    // The user's own words for telling instances apart (region, card, released or not).
+    note: text(raw.note).slice(0, 200),
+    // When this app last reached the server over SSH (ms), 0 = never.
+    lastSeen: Number.isSafeInteger(raw.lastSeen) && raw.lastSeen > 0 ? raw.lastSeen : 0,
   };
 }
 

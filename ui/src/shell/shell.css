@@ -56,3 +56,6 @@
 .banner .s { color: var(--sub); flex: 1; min-width: 0; }
 .banner.info { background: #1d2230; border-bottom-color: #2c3550; }
 .banner.info .t { color: var(--text); }
+.update-progress { display: inline-flex; align-items: center; gap: var(--s2); font-size: var(--fs-sm); color: var(--sub); white-space: nowrap; }
+.update-progress progress { width: 120px; }
+.update-error { color: var(--bad); font-size: var(--fs-sm); }

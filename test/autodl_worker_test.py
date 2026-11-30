@@ -194,11 +194,11 @@ class ModelsOnlyRunTest(unittest.TestCase):
     def test_gpu_less_boot_downloads_int8_and_stops_before_the_gpu_stages(self):
         with patch.object(setup.subprocess, 'check_output', side_effect=FileNotFoundError) as smi, \
              patch.object(setup, 'install_core', side_effect=AssertionError('no runtime install')):
-            state = self.run_setup(modelsOnly=True, fingerprint='f' * 64, options={'profile': 'wenwu', 'upscale': False})
+            state = self.run_setup(modelsOnly=True, cloudVersion=3, options={'profile': 'wenwu', 'upscale': False})
         smi.assert_not_called()
-        # Recorded so a newer app can tell which cloud files this installation came from.
+        # Recorded so a newer app can tell which cloud version this installation came from.
         saved = json.loads((self.root / 'state.json').read_text())
-        self.assertEqual(saved['fingerprint'], 'f' * 64)
+        self.assertEqual(saved['cloudVersion'], 3)
         self.assertEqual(saved['options'], {'profile': 'wenwu', 'upscale': False})
         self.assertEqual(state['status'], 'downloaded')
         self.assertTrue(state['modelsOnly'])
@@ -214,6 +214,63 @@ class ModelsOnlyRunTest(unittest.TestCase):
         with patch.object(models, 'digest', side_effect=AssertionError('rehashed a verified file')):
             needed, pending = models.plan(self.root / 'models', files, self.root / 'none', lambda _: None)
         self.assertEqual((needed, pending), (0, []))
+
+    def accepted_clone(self):
+        """A disk whose models were staged earlier and whose accepted clip is still there, booted on another card."""
+        with patch.object(setup.subprocess, 'check_output', side_effect=FileNotFoundError):
+            self.run_setup(modelsOnly=True)
+        (self.bundle / 'autodl/service.py').write_text('')
+        (self.bundle / 'recipe.json').write_text(json.dumps({'workflows': ['wf'], 'plugins': [], 'nodes': [], 'image': {}, 'quick': True}))
+        state = {'run': 'r', 'quick': True, 'status': 'running', 'file': 'video/bbt_acceptance_r_00001.mp4',
+                 'sha256': 'a' * 64, 'bytes': 1234, 'managed': True}
+        runtime = []
+        patches = [patch.object(setup.subprocess, 'check_output', return_value='NVIDIA GeForce RTX 4090, 49140, 580.65, 8.9'),
+                   patch.object(setup, 'install_core', lambda root: runtime.append('core')),
+                   patch.object(setup, 'environment', lambda root, plugins: runtime.append('environment')),
+                   patch.object(setup, 'start', lambda root, port: runtime.append('start')),
+                   patch.object(setup, 'wait_ready', lambda api, root: None),
+                   patch.object(setup, 'listening', lambda port: False),
+                   patch.object(setup.Comfy, 'inspect', lambda self, recipe, files: {})]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        return state, runtime
+
+    def test_accepted_clone_is_checked_without_a_new_render(self):
+        state, runtime = self.accepted_clone()
+        with patch.object(setup, 'output_exists', lambda api, file: True), \
+             patch.object(setup.Comfy, 'render', side_effect=AssertionError('rendered again')), \
+             patch.object(models, 'digest', side_effect=AssertionError('rehashed a verified model')):
+            setup.execute(self.root, 8188, state)
+        self.assertEqual(runtime, ['core', 'environment', 'start'])
+        self.assertEqual(state['status'], 'ready')
+        self.assertEqual((state['run'], state['file'], state['bytes']), ('r', 'video/bbt_acceptance_r_00001.mp4', 1234))
+        self.assertIn('RTX 4090', state['gpu'])
+        self.assertIn('快速检查', state['message'])
+        self.assertEqual(json.loads((self.root / 'state.json').read_text())['status'], 'ready')
+
+    def test_clone_without_its_clip_renders_a_new_one(self):
+        state, _ = self.accepted_clone()
+        with patch.object(setup, 'output_exists', lambda api, file: False), \
+             patch.object(setup, 'prepare_graph', side_effect=RuntimeError('rendering')):
+            with self.assertRaisesRegex(RuntimeError, 'rendering'):
+                setup.execute(self.root, 8188, state)
+        self.assertNotIn('quick', state)
+
+    def test_quick_check_only_for_the_same_accepted_setup(self):
+        bundle = self.root / 'bundles' / 'old'
+        bundle.mkdir(parents=True)
+        (bundle / 'recipe.json').write_text(json.dumps({'workflows': ['wf'], 'plugins': ['p']}))
+        ready = {'status': 'ready', 'managed': True, 'bundle': 'old'}
+        same = {'workflows': ['wf'], 'plugins': ['p'], 'quick': True}
+        self.assertTrue(setup.can_check_quickly(self.root, ready, same))
+        self.assertTrue(setup.can_check_quickly(self.root, {**ready, 'cloudVersion': 1}, {**same, 'cloudVersion': 1}))
+        self.assertFalse(setup.can_check_quickly(self.root, ready, {**same, 'quick': False}), 'the setup card asks for a full run')
+        self.assertFalse(setup.can_check_quickly(self.root, ready, {**same, 'cloudVersion': 2}), 'a newer cloud version rebuilds')
+        self.assertFalse(setup.can_check_quickly(self.root, ready, {**same, 'plugins': ['p', 'q']}), 'another workflow choice rebuilds')
+        self.assertFalse(setup.can_check_quickly(self.root, {**ready, 'status': 'downloaded'}, same))
+        self.assertFalse(setup.can_check_quickly(self.root, {**ready, 'managed': False}, same))
+        self.assertFalse(setup.can_check_quickly(self.root, {**ready, 'bundle': 'gone'}, same))
 
     def test_changed_file_is_hashed_again(self):
         dest = self.root / 'x.bin'

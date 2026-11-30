@@ -89,7 +89,7 @@ export function App() {
     const offs = [
       api.onStatus(setStatus),
       api.onQueue(setQueue),
-      api.onNotice((n) => toast(n.message, { tone: 'ok', ms: 6000 })),
+      api.onNotice((n) => toast(n.message, { tone: n.tone || 'ok', ms: n.tone === 'bad' ? 10000 : 6000 })),
     ];
     return () => offs.forEach((off) => off());
   }, [refreshProjects, toast]);

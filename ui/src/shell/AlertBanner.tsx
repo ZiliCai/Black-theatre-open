@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { api, type Alert, type CloudStale, type UpdateInfo } from '../api';
+import { api, type Alert, type CloudStale } from '../api';
+import { UpdateActions, useUpdate } from './update';
 import { Button, Icon, useToast } from '../components';
 import { useApp } from './context';
 
@@ -68,27 +69,27 @@ export function CloudStaleBanner() {
 const SKIP_KEY = 'blackbox.update.skip';
 const readSkip = () => { try { return localStorage.getItem(SKIP_KEY) || ''; } catch { return ''; } };
 
-// A newer release is on GitHub. Installing it over this one keeps settings and projects.
+// A newer release. Installed copies download and install it in place; settings and projects stay.
 export function UpdateBanner() {
-  const [info, setInfo] = useState<UpdateInfo | null>(null);
+  const [info] = useUpdate();
   const [hidden, setHidden] = useState('');
-  useEffect(() => {
-    void api.updateGet().then(setInfo);
-    return api.onUpdate(setInfo);
-  }, []);
   const latest = info?.latest;
-  if (!latest || latest.version === hidden || latest.version === readSkip()) return null;
+  if (!info || !latest || latest.version === hidden || latest.version === readSkip()) return null;
+  const busy = info.download.state === 'downloading' || info.download.state === 'ready';
+  const how = latest.installable && info.canInstall
+    ? '点「下载并安装」，下完后「重启并安装」，软件会自动关闭、更新并重新打开。'
+    : '下载安装包后先关掉软件再运行，直接覆盖安装。';
   return (
     <div className="banner info" id="update-banner" role="status">
       <Icon name="sparkle" />
       <span className="t">新版本 {latest.version}</span>
-      <span className="s ellipsis">{latest.name ? latest.name + ' · ' : ''}下载安装包后先关掉软件再运行，直接覆盖安装，设置和剧本项目都会保留。</span>
-      <Button size="sm" variant="primary" id="btn-update-open" onClick={() => api.updateOpen()}>下载新版</Button>
-      <Button size="sm" variant="ghost" id="btn-update-later" onClick={() => setHidden(latest.version)}>以后再说</Button>
-      <Button size="sm" variant="ghost" id="btn-update-skip" onClick={() => {
+      <span className="s ellipsis">{latest.name ? latest.name + ' · ' : ''}{how}设置、密钥和剧本项目都会保留。</span>
+      <UpdateActions info={info} />
+      {!busy && <Button size="sm" variant="ghost" id="btn-update-later" onClick={() => setHidden(latest.version)}>以后再说</Button>}
+      {!busy && <Button size="sm" variant="ghost" id="btn-update-skip" onClick={() => {
         try { localStorage.setItem(SKIP_KEY, latest.version); } catch { /* only hidden for this launch */ }
         setHidden(latest.version);
-      }}>跳过这个版本</Button>
+      }}>跳过这个版本</Button>}
     </div>
   );
 }

@@ -36,6 +36,8 @@ contextBridge.exposeInMainWorld('launcher', {
   updateGet: invoke('update:get'),
   updateCheck: invoke('update:check'),
   updateOpen: invoke('update:open'),
+  updateDownload: invoke('update:download'),
+  updateInstall: invoke('update:install'),
   remoteGet: invoke('remote:get'),
   remoteSave: invoke('remote:save'),
   remoteDelete: invoke('remote:delete'),

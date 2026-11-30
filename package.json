@@ -7,7 +7,7 @@
   "main": "main.js",
   "scripts": {
     "build": "vite build --config ui/vite.config.mts",
-    "dist:win": "npm run build && node scripts/prepare-win-ssh.js && electron-builder --win nsis --x64 --publish never",
+    "dist:win": "npm run build && node scripts/prepare-win-ssh.js && electron-builder --win nsis --x64 --publish never && node scripts/update-manifest.js",
     "dev:ui": "vite --config ui/vite.config.mts",
     "start": "npm run build && electron .",
     "smoke": "npm run build && electron . --smoke",
@@ -30,5 +30,8 @@
   },
   "dependencies": {
     "ssh2": "1.17.0"
+  },
+  "blackbox": {
+    "updateMirrors": []
   }
 }

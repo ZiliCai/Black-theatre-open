@@ -5,7 +5,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const http = require('node:http');
-const { recipe, collect, fingerprint, outdated } = require('../src/autodl-setup');
+const { recipe, collect, cloudFiles, outdated, CLOUD_VERSION } = require('../src/autodl-setup');
 const catalog = require('../autodl/models.json');
 const root = path.join(__dirname, '..');
 
@@ -75,31 +75,25 @@ test('a GPU-less download run only marks the recipe; the full run stays unmarked
   assert.deepEqual(download.workflows, full.workflows);
 });
 
-test('cloud fingerprint follows the installer files and plugins it ships', async (t) => {
-  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'bbt-print-'));
-  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
-  await fs.cp(path.join(root, 'workflow-templates'), path.join(tmp, 'workflow-templates'), { recursive: true });
-  await fs.cp(path.join(root, 'autodl'), path.join(tmp, 'autodl'), { recursive: true });
-  for (const name of ['comfyui-kjnodes', 'ComfyUI-H3-Motion-Context', 'SelfLiftH3Sampler', 'comfyui-videohelpersuite', 'ComfyUI-GGUF', 'ComfyUI-MAINodes']) {
-    await fs.cp(path.join(root, 'comfyui-plugins', name), path.join(tmp, 'comfyui-plugins', name), { recursive: true });
-  }
-  const before = await fingerprint(tmp, 'wenwu');
-  assert.match(before, /^[0-9a-f]{64}$/);
-  assert.notEqual(await fingerprint(tmp, 'hybrid'), before);
-  assert.equal(await outdated(tmp, { status: 'ready', fingerprint: before, options: { profile: 'wenwu', upscale: false } }), false);
-  // Not accepted yet, or accepted by an app from before fingerprints.
-  assert.equal(await outdated(tmp, { status: 'downloaded' }), false);
-  assert.equal(await outdated(tmp, { status: 'ready' }), true);
-  // Files no installed build ships (autodl/ notes) and Python caches do not count.
-  await fs.writeFile(path.join(tmp, 'autodl', 'NOTES.md'), 'x');
-  await fs.mkdir(path.join(tmp, 'comfyui-plugins', 'SelfLiftH3Sampler', '__pycache__'), { recursive: true });
-  await fs.writeFile(path.join(tmp, 'comfyui-plugins', 'SelfLiftH3Sampler', '__pycache__', 'a.pyc'), 'x');
-  delete require.cache[require.resolve('../src/autodl-setup')];
-  const fresh = require('../src/autodl-setup');
-  assert.equal(await fresh.fingerprint(tmp, 'wenwu'), before);
-  // A changed plugin the profile installs makes an accepted instance outdated.
-  await fs.appendFile(path.join(tmp, 'comfyui-plugins', 'SelfLiftH3Sampler', '__init__.py'), '\n# changed\n');
-  delete require.cache[require.resolve('../src/autodl-setup')];
-  const again = require('../src/autodl-setup');
-  assert.equal(await again.outdated(tmp, { status: 'ready', fingerprint: before, options: { profile: 'wenwu', upscale: false } }), true);
+test('only an accepted installation from an older cloud version asks for a rerun', () => {
+  assert.equal(outdated({ status: 'ready' }), CLOUD_VERSION > 1, 'v2.1.5 and earlier installations count as version 1');
+  assert.equal(outdated({ status: 'ready', cloudVersion: CLOUD_VERSION }), false);
+  assert.equal(outdated({ status: 'ready', cloudVersion: CLOUD_VERSION - 1 }), true);
+  assert.equal(outdated({ status: 'downloaded', cloudVersion: 0 }), false, 'nothing accepted yet: the setup card already says what to do');
+  assert.equal(outdated(null), false);
+});
+
+test('the cloud files are pinned to the cloud version', async () => {
+  const pinned = require('./fixtures/cloud-files.json');
+  let tracked = null; // a git checkout: only what is committed, not what a local ComfyUI run left behind
+  try {
+    tracked = require('node:child_process').execFileSync('git', ['ls-files', '-z', 'autodl', 'comfyui-plugins'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+      .split('\0').filter(Boolean).filter((f) => require('node:fs').existsSync(path.join(root, f)));
+  } catch { /* an exported copy has no git: every file there was published */ }
+  const now = await cloudFiles(root, tracked);
+  assert.equal(now, pinned.sha256,
+    'autodl/ or comfyui-plugins/ changed. If instances set up before this change need the setup again (new plugin, model, ' +
+    'runtime), raise CLOUD_VERSION in src/autodl-setup.js; otherwise leave it. Then put cloudVersion and this sha256 ' +
+    `into test/fixtures/cloud-files.json: ${now}`);
+  assert.equal(CLOUD_VERSION, pinned.cloudVersion, 'test/fixtures/cloud-files.json records the current CLOUD_VERSION');
 });

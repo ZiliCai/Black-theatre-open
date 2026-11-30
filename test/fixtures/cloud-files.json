@@ -1,0 +1,5 @@
+{
+  "cloudVersion": 1,
+  "sha256": "5498ab0bf5ceb081f5c795f4687ce34977450e22a23584d3afa20e5220dbabd2",
+  "note": "Digest of the committed autodl/*.py, autodl/models.json and comfyui-plugins/ (src/autodl-setup.js cloudFiles)."
+}

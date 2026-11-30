@@ -110,7 +110,12 @@ function createRemoteTarget({
     async startComfy() {
       const s = server();
       if (!s) return { ok: false, message: '现在是本机出片' };
-      if (!s.startCommand) return { ok: false, message: '这台服务器没有填“启动 ComfyUI 的命令”，请在设置 → 远程 GPU 里补上' };
+      if (!s.startCommand) {
+        // The app fills the command in itself once an AutoDL setup is accepted, so an empty one there means unfinished setup.
+        return { ok: false, message: /\.seetacloud\.com$/i.test(s.host) || /^AutoDL/.test(s.name)
+          ? '这台实例还没完成「配置并验收」，所以还不能启动出片环境。到「设置 → 远程 GPU」的「云端配置」查看：无卡模式只下好了模型的，要换有卡模式开机后再点「配置并验收」'
+          : '这台服务器没有填“启动 ComfyUI 的命令”，请在设置 → 远程 GPU 里补上' };
+      }
       const port = link.port();
       if (port && await settle(makeApi(port, 4000).systemStats())) return { ok: true, noop: true, message: '服务器上的 ComfyUI 已在运行' };
       const r = await runRemote(s, s.startCommand, { timeoutMs: 30000 });
