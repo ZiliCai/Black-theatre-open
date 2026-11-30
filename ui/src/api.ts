@@ -148,6 +148,12 @@ export type UpdateLatest = { version: string; name: string; notes: string; url: 
 export type UpdateDownload = { state: 'idle' | 'downloading' | 'ready' | 'failed'; received: number; total: number; source: string; error: string };
 export type UpdateInfo = { current: string; latest: UpdateLatest | null; checkedAt: number; error: string; download: UpdateDownload; canInstall: boolean };
 export type CloudStale = { id: string; name: string } | null;
+export type SubStyle = { font: string; size: number; bold: boolean; color: string; outlineColor: string; outline: number; x: number; y: number; visible: boolean };
+export type Cue = { id: string; text: string; start: number; end: number; pos?: { x: number; y: number }; size?: number; color?: string };
+export type SubFont = { id: string; label: string };
+export type Subs = { style: SubStyle; shots: Record<string, Cue[]>; fonts: SubFont[] };
+export type FilmPlan = { ok: true; id: string; target: { width: number; height: number; fps: number }; style: SubStyle; cues: Record<string, Cue[]>; shots: number; seconds: number };
+export type FilmState = { id: string; status: 'ready' | 'running' | 'done' | 'failed' | 'cancelled'; percent: number; message: string; file?: string };
 export type RemotePayload = { setupWatch?: { id: string; profile: string; upscale: boolean }; ok: true; target: string; servers: RemoteServer[]; tunnel: Tunnel };
 export type ServerTest = { ok: boolean; message?: string; steps: { label: string; ok: boolean; detail: string }[] };
 export type Alert = { title: string; sub: string; count?: number } | null;
@@ -162,7 +168,7 @@ export type LlmUsage = {
 type Fn<A, R> = (arg: A) => Promise<R>;
 type Bridge = {
   getConfig: Fn<void, Loose>; setConfig: Fn<Loose, Loose>; pickWorkdir: Fn<void, string | null>;
-  testLlm: Fn<void, Result>; optimizePrompt: Fn<Loose, Result>;
+  testLlm: Fn<void, Result>;
   llmUsage: Fn<void, LlmUsage>; setLlmPrices: Fn<LlmPrices | null, { ok: boolean; message?: string; prices?: LlmPrices }>;
   start: Fn<void, Result>; stop: Fn<void, Result>; restart: Fn<void, Result>; clearCache: Fn<void, Result>;
   openUI: Fn<void, void>; openLog: Fn<void, void>;
@@ -173,6 +179,12 @@ type Bridge = {
   autodlStatus: Fn<{ id: string; retest?: boolean }, SetupState>;
   cloudStale: Fn<void, CloudStale>;
   updateGet: Fn<void, UpdateInfo>; updateCheck: Fn<void, UpdateInfo>; updateOpen: Fn<void, void>; updateDownload: Fn<void, Result>; updateInstall: Fn<void, Result>;
+  subsGet: Fn<void, ({ ok: true } & Subs) | { ok: false; message: string; noProject?: boolean }>;
+  subsStyle: Fn<Partial<SubStyle>, Result>; subsCues: Fn<{ shotId: string; cues: Cue[] }, Result>;
+  subsDialogue: Fn<{ shotId: string; duration: number }, Result>;
+  filmPrepare: Fn<{ episode: string; gapMode: string; upscaled: boolean }, FilmPlan | { ok: false; message: string }>;
+  filmExport: Fn<{ id: string; images: Record<string, { data: string; x: number; y: number }>; srt: boolean }, Result>;
+  filmCancel: Fn<void, Result>; filmReveal: Fn<void, void>;
   remoteGet: Fn<void, RemotePayload>; remoteSave: Fn<RemoteServer, (RemotePayload & { saved: string }) | { ok: false; message: string }>;
   remoteDelete: Fn<{ id: string }, RemotePayload | { ok: false; message: string }>;
   remoteUse: Fn<{ id: string }, RemotePayload | { ok: false; message: string }>;
@@ -256,6 +268,7 @@ type Bridge = {
   onNotice: (cb: (n: { message: string; tone?: 'ok' | 'bad' }) => void) => () => void;
   onUpdate: (cb: (u: UpdateInfo) => void) => () => void;
   onCloudStale: (cb: (c: CloudStale) => void) => () => void;
+  onFilm: (cb: (s: FilmState) => void) => () => void;
 };
 
 declare global {

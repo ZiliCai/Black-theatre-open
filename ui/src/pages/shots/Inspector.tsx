@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api, mediaUrl, type Affect, type CardSets, type ContinuationChoice, type Draft, type ShotDetail, type ShotValues } from '../../api';
 import { Button, Icon, Modal, Segmented, Select, TextArea, TextInput, useToast } from '../../components';
 import { ContinuationField } from './ContinuationField';
@@ -19,8 +19,9 @@ function RefImage({ value, onClick }: { value: string; onClick?: () => void }) {
 
 // The right-hand panel: prompt, references, continuation, parameters and template of one shot.
 // warnings: what the checks found in this shot's script entry
-export function Inspector({ detail, warnings = [], onSaved, onReload }: {
+export function Inspector({ detail, warnings = [], onSaved, onReload, subtitles }: {
   detail: ShotDetail; warnings?: string[]; onSaved: () => void; onReload: () => void;
+  subtitles?: ReactNode; // the shot's subtitle lines, right under its prompt
 }) {
   const toast = useToast();
   const [prompt, setPrompt] = useState(detail.draft.values.prompt);
@@ -222,13 +223,16 @@ export function Inspector({ detail, warnings = [], onSaved, onReload }: {
           </details>
         ) : null}
         <div className="revise">
-          <TextInput small id="revise-feedback" value={feedback} placeholder="哪里不满意？" title="比如：让男主说话时看向窗外" onChange={(e) => setFeedback(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') revise(); }} />
-          <Button id="btn-revise" disabled={revising || !feedback.trim()} onClick={() => revise()}><Icon name="sparkle" />{revising ? '改写中…' : 'AI 改写'}</Button>
-          <Button id="btn-tidy" disabled={revising || !prompt.trim()} onClick={() => revise(true)}
-            title="画面和节拍都不变：把否定描述换成正面描述，删除反复强调的话">精简提示词</Button>
+          <TextInput small id="revise-feedback" value={feedback} placeholder="哪里不满意？不填就只精简" title="比如：让男主说话时看向窗外" onChange={(e) => setFeedback(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') revise(!feedback.trim()); }} />
+          {/* one button: with a remark it rewrites (and tidies the result); without one it only tidies */}
+          <Button id="btn-revise" disabled={revising || (!feedback.trim() && !prompt.trim())} onClick={() => revise(!feedback.trim())}
+            title={feedback.trim() ? '按你写的意见改提示词，改完顺手精简' : '画面和节拍都不变：把否定描述换成正面描述，删除反复强调的话'}>
+            <Icon name="sparkle" />{revising ? '改写中…' : feedback.trim() ? 'AI 改写' : '精简提示词'}</Button>
         </div>
       </section>
+
+      {subtitles}
 
       <section className="sec">
         <div className="c-section-title"><span>参数</span></div>

@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, type Episode, type Segment, type ShotDetail, type Take, type Tier } from '../../api';
+import { api, type Cue, type Episode, type Segment, type ShotDetail, type SubStyle, type Subs, type Take, type Tier } from '../../api';
 import { Button, EmptyState, Icon, Select, TextInput, useToast } from '../../components';
 import { useApp } from '../../shell/context';
 import { ShotList } from './ShotList';
-import { Viewer } from './Viewer';
+import { Viewer, type ShotClock } from './Viewer';
+import { SubtitleEditor } from './SubtitleEditor';
+import { ExportFilmDialog } from './FilmTools';
 import { TakeStrip } from './TakeStrip';
 import { Inspector } from './Inspector';
 import { Timeline, type GapMode } from './Timeline';
@@ -48,6 +50,40 @@ export function ShotsPage() {
   const [qualities, setQualities] = useState<{ all: string[]; ok: string[] }>({ all: ['720p', '1080p', '1440p'], ok: ['720p', '1080p'] });
   const [upscaled, setUpscaled] = useState(remembered().upscaled ?? true);
   const playback = usePlayback(segments);
+  // subtitles: the project's style and every shot's lines, saved shortly after each change
+  const [subs, setSubs] = useState<Subs | null>(null);
+  const [selectedCue, setSelectedCue] = useState('');
+  const [styleOpen, setStyleOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const clock = useRef<ShotClock>({ time: () => 0, seek: () => {} });
+  const saveTimers = useRef(new Map<string, number>());
+  const later = (key: string, run: () => void) => {
+    window.clearTimeout(saveTimers.current.get(key));
+    saveTimers.current.set(key, window.setTimeout(run, 400));
+  };
+  const loadSubs = useCallback(async () => {
+    const r = await api.subsGet();
+    setSubs(r.ok ? { style: r.style, shots: r.shots, fonts: r.fonts } : null);
+  }, []);
+  const setCues = (id: string, cues: Cue[]) => {
+    setSubs((s) => (s ? { ...s, shots: { ...s.shots, [id]: cues } } : s));
+    later(`cues:${id}`, () => { void api.subsCues({ shotId: id, cues }).then((r) => { if (!r.ok) toast(r.message || '字幕没保存上', { tone: 'bad' }); }); });
+  };
+  const setStyle = (patch: Partial<SubStyle>) => {
+    setSubs((s) => {
+      if (!s) return s;
+      const style = { ...s.style, ...patch };
+      later('style', () => { void api.subsStyle(style); });
+      return { ...s, style };
+    });
+  };
+  // a dragged line with its own position moves alone; the others move the shared position
+  const moveCue = (id: string, cueId: string, pos: { x: number; y: number }) => {
+    const cue = subs?.shots[id]?.find((c) => c.id === cueId);
+    if (!cue) return;
+    if (cue.pos) setCues(id, subs!.shots[id].map((c) => (c.id === cueId ? { ...c, pos } : c)));
+    else setStyle(pos);
+  };
 
   const loadEpisodes = useCallback(async () => {
     const r = await api.shotEpisodes();
@@ -104,6 +140,7 @@ export function ShotsPage() {
     setSelectedTake('');
     refresh();
     loadQualities();
+    loadSubs();
   }, [projectVersion]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { loadDetail(); setSelectedTake(''); remember({ shot: shotId }); }, [shotId]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { loadTimeline(); remember({ episode: episodeId, gapMode }); }, [episodeId, gapMode]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -164,6 +201,8 @@ export function ShotsPage() {
   }
 
   const job = take ? queue.jobs.find((j) => j.takeId === take.id && j.kind !== 'upscale') : undefined;
+  const shotLength = segments.find((s) => s.shotId === shotId)?.duration || take?.durationSec || Number(detail?.draft.values.duration) || 5;
+  const subsView = subs ? { style: subs.style, cues: subs.shots, selected: selectedCue, onSelect: setSelectedCue, onMove: moveCue } : null;
   const upJob = take ? queue.jobs.find((j) => j.takeId === take.id && j.kind === 'upscale') : undefined;
   return (
     <div className={`shots ${playback.playing ? 'playing' : ''}`}>
@@ -185,11 +224,15 @@ export function ShotsPage() {
         </div>
         <Viewer take={take} job={job} upJob={upJob} ahead={job ? queue.jobs.indexOf(job) : 0} onTier={setTier}
           onUpscale={() => upscale('take')} quality={quality} upscaled={upscaled} onUpscaled={(on) => { setUpscaled(on); remember({ upscaled: on }); }}
-          playing={playback.playing} segments={segments} playback={playback} />
+          playing={playback.playing} segments={segments} playback={playback} shotId={shotId} subs={subsView} clock={clock} />
         <TakeStrip takes={takes} jobs={queue.jobs} selected={take?.id || ''} onSelect={setSelectedTake} onRetry={() => enqueue(1)} />
       </div>
 
-      {detail ? <Inspector key={`${project?.dir}|${detail.shot.id}`} detail={detail} warnings={warnings.filter((w) => w.startsWith(`${detail.shot.n} `))} onSaved={() => { loadDetail(); loadTimeline(); }} onReload={refresh} />
+      {detail ? <Inspector key={`${project?.dir}|${detail.shot.id}`} detail={detail} warnings={warnings.filter((w) => w.startsWith(`${detail.shot.n} `))} onSaved={() => { loadDetail(); loadTimeline(); }} onReload={refresh}
+        subtitles={subs ? <SubtitleEditor shotId={detail.shot.id} cues={subs.shots[detail.shot.id] || []} style={subs.style} duration={shotLength}
+          fonts={subs.fonts} styleOpen={styleOpen} onStyleOpen={setStyleOpen} onStyle={setStyle}
+          getTime={() => clock.current.time()} seek={(t) => clock.current.seek(t)} selected={selectedCue} onSelect={setSelectedCue}
+          onChange={(cues) => setCues(detail.shot.id, cues)} /> : null} />
         : <aside className="inspector" />}
 
       <Timeline segments={segments} total={total} shotId={shotId} playback={playback} gapMode={gapMode} onGapMode={setGapMode}
@@ -202,7 +245,15 @@ export function ShotsPage() {
             title="把这一集每个镜头选中的那一版都放大到这个清晰度，已经放大过的跳过">
             <Icon name="expand" />超分本集
           </Button>
+          <Button id="btn-sub-style" on={styleOpen ? 'acc' : false} disabled={!subs} onClick={() => setStyleOpen((o) => !o)} title="字体、字号、颜色、描边和位置（整个项目通用）">
+            <Icon name="pen" />字幕样式
+          </Button>
+          <Button variant="primary" id="btn-export-film" disabled={!episodeId || !segments.some((s) => s.video)} onClick={() => { playback.stop(); setExportOpen(true); }}
+            title="把这一集选中的镜头拼成一个 MP4，字幕压进画面">
+            <Icon name="film" />导出成片
+          </Button>
         </>} />
+      {exportOpen ? <ExportFilmDialog episode={episodeId} gapMode={gapMode} hasUpscaled={segments.some((s) => !!s.upscaled)} onClose={() => setExportOpen(false)} /> : null}
     </div>
   );
 }

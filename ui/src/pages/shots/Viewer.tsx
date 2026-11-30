@@ -1,10 +1,19 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { mediaUrl, type QueueJob, type Segment, type Take, type Tier } from '../../api';
+import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from 'react';
+import { mediaUrl, type Cue, type QueueJob, type Segment, type SubStyle, type Take, type Tier } from '../../api';
+import { SubtitleOverlay } from './SubtitleOverlay';
 import { Button, Icon, Segmented } from '../../components';
 import { formatRemaining } from '../../shell/QueueIndicator';
 import { shotNo } from './time';
 import type { Playback } from './usePlayback';
 import { takeState, upscaleBadge } from './TakeStrip';
+
+// The subtitles shown over the player and how dragging one is handled (ShotsPage owns them).
+export type SubsView = {
+  style: SubStyle; cues: Record<string, Cue[]>; selected: string;
+  onSelect: (id: string) => void; onMove: (shotId: string, cueId: string, pos: { x: number; y: number }) => void;
+};
+// what the subtitle editor asks of the player: where it is in the shot, and to go somewhere in it
+export type ShotClock = { time: () => number; seek: (t: number) => void };
 
 const STALE: Record<string, string> = { 'prev-changed': '上一镜换了选中，这条可能接不上', 'upstream-changed': '上游镜头换了选中，这条可能接不上' };
 
@@ -45,7 +54,7 @@ function loudnessOf(src: string) {
 }
 const gainFor = (db: number | null) => (db === null ? 1 : 10 ** (Math.max(-MAX_GAIN_DB, Math.min(MAX_GAIN_DB, TARGET_DB - db)) / 20));
 
-function PlayScreen({ segment, next, playback, upscaled }: { segment: Segment; next?: Segment; playback: Playback; upscaled: boolean }) {
+function PlayScreen({ segment, next, playback, upscaled, subs }: { segment: Segment; next?: Segment; playback: Playback; upscaled: boolean; subs?: SubsView | null }) {
   const a = useRef<HTMLVideoElement>(null);
   const b = useRef<HTMLVideoElement>(null);
   const players = [a, b];
@@ -184,6 +193,9 @@ function PlayScreen({ segment, next, playback, upscaled }: { segment: Segment; n
             onEnded={isFront ? playback.onVideoEnded : undefined} />
         );
       })}
+      {subs && subs.style.visible ? <SubtitleOverlay cues={subs.cues[segment.shotId] || []} style={subs.style}
+        getVideo={() => (want ? frontRef.current : null)}
+        getTime={() => (want && ready && frontRef.current ? frontRef.current.currentTime : playback.pos - segment.start)} /> : null}
       {!want ? <div className="gap">镜头 {shotNo(segment.shotId)} · {segment.hasCand ? '只有候选，还没选中' : '还没生成'}<br /><span className="num">{segment.duration.toFixed(1)} 秒黑屏</span></div> : null}
       <span className="tag">镜头 {shotNo(segment.shotId)}{segment.kind === 'cand' ? ' · 候选' : ''}{upscaled && segment.upscaled ? ' · 超分' : ''}</span>
     </>
@@ -217,17 +229,23 @@ function GenProgress({ job, ahead, onPicture }: { job: QueueJob; ahead: number; 
   );
 }
 
-export function Viewer({ take, job, upJob, ahead = 0, onTier, onUpscale, quality, upscaled, onUpscaled, playing, segments, playback }: {
+export function Viewer({ take, job, upJob, ahead = 0, onTier, onUpscale, quality, upscaled, onUpscaled, playing, segments, playback, shotId, subs, clock }: {
   take: Take | null; job?: QueueJob; upJob?: QueueJob; ahead?: number; onTier: (tier: Tier) => void;
   // upscaling: what size the button asks for, and whether the upscaled version is shown where there is one
   onUpscale: () => void; quality: string; upscaled: boolean; onUpscaled: (on: boolean) => void;
   playing: boolean; segments: Segment[]; playback: Playback;
+  shotId: string; subs?: SubsView | null; clock: MutableRefObject<ShotClock>;
 }) {
-  if (playing && segments[playback.index]) {
-    const seg = segments[playback.index];
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const seg = playing ? segments[playback.index] : undefined;
+  // the subtitle editor's "当前" and ▶ follow whichever player is showing
+  clock.current = seg
+    ? { time: () => Math.max(0, playback.pos - seg.start), seek: (t) => playback.seek(seg.start + t) }
+    : { time: () => videoRef.current?.currentTime || 0, seek: (t) => { if (videoRef.current) videoRef.current.currentTime = t; } };
+  if (seg) {
     return (
       <div className="viewer" id="viewer">
-        <div className="screen"><PlayScreen segment={seg} next={segments[playback.index + 1]} playback={playback} upscaled={upscaled} /></div>
+        <div className="screen"><PlayScreen segment={seg} next={segments[playback.index + 1]} playback={playback} upscaled={upscaled} subs={subs} /></div>
         <div className="bar"><span className="info">连起来看 · 镜头 {shotNo(seg.shotId)}</span></div>
       </div>
     );
@@ -246,11 +264,14 @@ export function Viewer({ take, job, upJob, ahead = 0, onTier, onUpscale, quality
   return (
     <div className="viewer" id="viewer">
       <div className="screen">
-        {take && done && file ? <video key={file} src={mediaUrl('project', file)} controls id="viewer-video" />
+        {take && done && file ? <video key={file} ref={videoRef} src={mediaUrl('project', file)} controls id="viewer-video" />
           : job?.preview ? <img src={`data:${job.preview.mime};base64,${job.preview.data}`} alt="生成中的预览" />
             : job ? null
               : <div className="gap">{take ? state || '没有视频文件' : '这一镜还没有版本'}</div>}
         {job && !done ? <GenProgress job={job} ahead={ahead} onPicture={!!job.preview} /> : null}
+        {subs && subs.style.visible && take && done && file ? <SubtitleOverlay cues={subs.cues[shotId] || []} style={subs.style}
+          getVideo={() => videoRef.current} getTime={() => videoRef.current?.currentTime || 0}
+          selected={subs.selected} onSelect={subs.onSelect} onMove={(cueId, pos) => subs.onMove(shotId, cueId, pos)} /> : null}
       </div>
       <div className="bar">
         <span className="info ellipsis num">

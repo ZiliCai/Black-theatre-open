@@ -16,7 +16,6 @@ contextBridge.exposeInMainWorld('launcher', {
   testLlm: invoke('llm:test'),
   llmUsage: invoke('llm:usage'),
   setLlmPrices: invoke('llm:prices'),
-  optimizePrompt: invoke('llm:optimize'),
   // process
   start: invoke('proc:start'),
   stop: invoke('proc:stop'),
@@ -38,6 +37,15 @@ contextBridge.exposeInMainWorld('launcher', {
   updateOpen: invoke('update:open'),
   updateDownload: invoke('update:download'),
   updateInstall: invoke('update:install'),
+  // subtitles and the exported film
+  subsGet: invoke('subs:get'),
+  subsStyle: invoke('subs:style'),
+  subsCues: invoke('subs:cues'),
+  subsDialogue: invoke('subs:dialogue'),
+  filmPrepare: invoke('film:prepare'),
+  filmExport: invoke('film:export'),
+  filmCancel: invoke('film:cancel'),
+  filmReveal: invoke('film:reveal'),
   remoteGet: invoke('remote:get'),
   remoteSave: invoke('remote:save'),
   remoteDelete: invoke('remote:delete'),
@@ -166,4 +174,5 @@ contextBridge.exposeInMainWorld('launcher', {
   onNotice: subscribe('notice'),
   onUpdate: subscribe('update'),
   onCloudStale: subscribe('cloud-stale'),
+  onFilm: subscribe('film'),
 });

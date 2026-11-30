@@ -25,7 +25,6 @@ const { createWorkflowService } = require('./src/workflow-service');
 const { listTemplates } = require('./src/workflow-template');
 const { testLlm, optimizeLlm, completeLlm, onUsage } = require('./src/llm-api');
 const { createUsageLog } = require('./src/llm-usage');
-const { buildOptimizerMessages, parseOptimizedText } = require('./src/prompt-optimizers');
 const { rewriteShotPrompt, rewritePicture } = require('./src/prompt-rewrite');
 const { composeShot } = require('./src/shot-compose');
 const { createScriptChat } = require('./src/script-chat');
@@ -47,6 +46,8 @@ const autodl = require('./src/autodl-setup');
 const selfcheck = require('./src/setup-selfcheck');
 const cloud = require('./src/cloud-onboarding');
 const appUpdate = require('./src/app-update');
+const subtitles = require('./src/subtitles');
+const film = require('./src/film-export');
 const setupPreviews = () => path.join(app.getPath('userData'), 'autodl-previews');
 const { createRemoteTarget, testServer } = require('./src/remote-target');
 const { normalizeServer, validateServer } = require('./src/remote-servers');
@@ -607,16 +608,6 @@ function registerIpc() {
   ipcMain.handle('llm:prices', (_e, prices) => (prices === null ? usageLog.resetPrices() : usageLog.setPrices(prices)));
   ipcMain.handle('llm:test', async () => {
     try { return await testLlm(config.llm, await llmKey()); } catch (e) { return { ok: false, message: e.message }; }
-  });
-  ipcMain.handle('llm:optimize', async (_e, { text, optimizer, context, focus }) => {
-    if (typeof text !== 'string' || !text.trim()) return { ok: false, message: '提示词不能为空' };
-    try {
-      const messages = buildOptimizerMessages({ optimizer, text, context, focus });
-      const raw = await optimizeLlm(config.llm, await llmKey(), { ...messages, purpose: '提示词优化' });
-      return { ok: true, text: parseOptimizedText(raw) };
-    } catch (e) {
-      return { ok: false, message: e.message };
-    }
   });
   ipcMain.handle('workdir:pick', async () => {
     const r = await dialog.showOpenDialog(win, {
@@ -1333,6 +1324,97 @@ function registerIpc() {
       return { ok: false, message: e.message };
     }
   });
+  // ---------- subtitles and the exported film ----------
+  const subStore = () => { const p = shotProject(); return p ? subtitles.createSubtitleStore(p.dir) : null; };
+  // the fonts this computer has (file names in C:\Windows\Fonts); elsewhere (source runs) all of them
+  const FONT_FILES = { 'Microsoft YaHei': ['msyh.ttc', '微软雅黑'], SimHei: ['simhei.ttf', '黑体'], SimSun: ['simsun.ttc', '宋体'],
+    KaiTi: ['simkai.ttf', '楷体'], FangSong: ['simfang.ttf', '仿宋'], DengXian: ['Deng.ttf', '等线'] };
+  const fontList = () => subtitles.FONTS.map((id) => ({ id, label: FONT_FILES[id][1] }))
+    .filter((f) => process.platform !== 'win32' || fs.existsSync(path.join(process.env.WINDIR || 'C:\\Windows', 'Fonts', FONT_FILES[f.id][0])));
+  ipcMain.handle('subs:get', () => {
+    const s = subStore();
+    return s ? { ok: true, ...s.load(), fonts: fontList() } : { ok: false, noProject: true, message: '请先选择或新建一个剧本项目' };
+  });
+  ipcMain.handle('subs:style', (_e, style) => {
+    const s = subStore();
+    return s ? { ok: true, style: s.setStyle(style || {}) } : { ok: false, message: '请先选择或新建一个剧本项目' };
+  });
+  ipcMain.handle('subs:cues', (_e, { shotId, cues } = {}) => {
+    const s = subStore();
+    if (!s) return { ok: false, message: '请先选择或新建一个剧本项目' };
+    if (!/^(MOTION|HAND)-[A-Z0-9]+-[A-Za-z0-9]+$/i.test(String(shotId || ''))) return { ok: false, message: '镜头编号不对' };
+    return { ok: true, cues: s.setCues(shotId, cues) };
+  });
+  ipcMain.handle('subs:dialogue', (_e, { shotId, duration } = {}) => {
+    const cues = subtitles.cuesFromDialogue(shotService.promptFor(String(shotId || '')), Number(duration));
+    return cues.length ? { ok: true, cues } : { ok: false, message: '这一镜的提示词里没有台词（<d>…</d>）' };
+  });
+
+  let filmJob = null; // { id, plan, controller, state }
+  const filmState = (patch) => {
+    filmJob.state = { ...filmJob.state, ...patch };
+    send('film', filmJob.state);
+  };
+  const ffmpegPath = () => film.findFfmpeg({ resourcesPath: process.resourcesPath, packaged: app.isPackaged });
+  ipcMain.handle('film:prepare', async (_e, { episode, gapMode, upscaled } = {}) => {
+    if (filmJob && filmJob.state.status === 'running') return { ok: false, message: '上一次导出还没完成' };
+    const project = shotProject();
+    if (!project) return { ok: false, message: '请先选择或新建一个剧本项目' };
+    const ffmpeg = await ffmpegPath();
+    if (!ffmpeg) return { ok: false, message: '找不到 ffmpeg，没法导出成片。安装版自带它；从源码运行时请先安装 ffmpeg 并放进 PATH' };
+    const t = shotService.timeline(String(episode || ''), ['black', 'cand', 'skip'].includes(gapMode) ? gapMode : 'black');
+    if (!t.ok) return t;
+    if (!t.segments.some((s) => s.video)) return { ok: false, message: '这一集还没有选中的镜头' };
+    const items = [];
+    for (const seg of t.segments) {
+      const rel = seg.kind !== 'gap' ? (upscaled && seg.upscaled) || seg.video : null;
+      const file = rel ? resolveInside(project.outputDir, rel) : null;
+      if (rel && (!file || !fs.existsSync(file))) return { ok: false, message: `镜头 ${seg.shotId} 的视频文件不见了：${rel}` };
+      items.push({ shotId: seg.shotId, file, duration: seg.duration, start: seg.start, meta: file ? await film.probe(ffmpeg, file) : null });
+    }
+    const target = film.chooseTarget(items.map((i) => i.meta));
+    const { style, shots } = subtitles.createSubtitleStore(project.dir).load();
+    const id = crypto.randomUUID();
+    filmJob = { id, plan: { ffmpeg, items, target, shots, segments: t.segments, episode: String(episode), project }, state: { id, status: 'ready', percent: 0, message: '' } };
+    const cues = Object.fromEntries(items.map((i) => [i.shotId, (shots[i.shotId] || []).filter((c) => c.text.trim() && c.start < i.duration)]));
+    return { ok: true, id, target, style, cues, shots: items.length, seconds: t.total };
+  });
+  ipcMain.handle('film:export', (_e, { id, images, srt } = {}) => {
+    if (!filmJob || filmJob.id !== id || filmJob.state.status !== 'ready') return { ok: false, message: '请重新点「导出成片」' };
+    const { ffmpeg, items, target, shots, segments, episode, project } = filmJob.plan;
+    const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 13);
+    const dir = path.join(project.dir, '成片');
+    const out = path.join(dir, `${episode}_${stamp}.mp4`);
+    const work = path.join(project.dir, '.blackbox', `export-${stamp}`);
+    const overlays = {};
+    try {
+      fs.mkdirSync(path.join(work, 'subs'), { recursive: true });
+      for (const it of items) {
+        for (const cue of shots[it.shotId] || []) {
+          const img = images && images[cue.id];
+          if (!img || typeof img.data !== 'string' || !cue.text.trim()) continue;
+          const file = path.join(work, 'subs', `${cue.id}.png`);
+          fs.writeFileSync(file, Buffer.from(img.data, 'base64'));
+          (overlays[it.shotId] ||= []).push({ file, x: Number(img.x) || 0, y: Number(img.y) || 0, start: cue.start, end: Math.min(cue.end, it.duration) });
+        }
+      }
+    } catch (e) { return { ok: false, message: '准备字幕图片失败：' + e.message }; }
+    const controller = new AbortController();
+    filmJob.controller = controller;
+    filmState({ status: 'running', percent: 0, message: '开始导出', file: '' });
+    fs.mkdirSync(dir, { recursive: true });
+    film.exportFilm({ ffmpeg, items, target, overlays, workDir: work, out, signal: controller.signal, onProgress: (p) => filmState(p) })
+      .then((file) => {
+        if (srt) fs.writeFileSync(file.replace(/\.mp4$/, '.srt'), subtitles.toSrt(subtitles.episodeCues(segments, shots)));
+        filmState({ status: 'done', percent: 100, message: '导出完成', file });
+      })
+      .catch((e) => filmState({ status: controller.signal.aborted ? 'cancelled' : 'failed', message: e.message }))
+      .finally(() => fs.rm(work, { recursive: true, force: true }, () => {}));
+    return { ok: true };
+  });
+  ipcMain.handle('film:cancel', () => { if (filmJob && filmJob.controller) filmJob.controller.abort(); return { ok: true }; });
+  ipcMain.handle('film:reveal', () => { if (filmJob && filmJob.state.file) shell.showItemInFolder(filmJob.state.file); });
+
   ipcMain.handle('queue:snapshot', () => generationQueue.snapshot());
   ipcMain.handle('queue:cancel', (_e, { takeId } = {}) => generationQueue.cancel(String(takeId || '')));
   ipcMain.handle('queue:cancel-all', () => generationQueue.cancelAll());

@@ -101,11 +101,12 @@ export function AssetInspector({ action, detail, draft, onDraft, flushRef, onOpe
           placeholder={draft.mode === 'i2i' ? '比如：同一个人，侧面 45°，站在岔口，头灯照向左边' : '比如：正面定妆，站在路边，全身'}
           onChange={(e) => change({ ask: e.target.value })} onBlur={save} />
         <div className="revise">
-          <TextInput small id="pic-feedback" value={feedback} placeholder="哪里不满意？" title="比如：让他稍微帅一点"
-            onChange={(e) => setFeedback(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') revise(); }} />
-          <Button id="btn-pic-revise" disabled={revising || !feedback.trim()} onClick={() => revise()}><Icon name="sparkle" />{revising ? '改写中…' : 'AI 改写'}</Button>
-          <Button id="btn-pic-tidy" disabled={revising} onClick={() => revise(true)}
-            title="画面不变：把「不要……」「没有……」换成正面写法，删除重复的和修改口吻的话">精简提示词</Button>
+          <TextInput small id="pic-feedback" value={feedback} placeholder="哪里不满意？不填就只精简" title="比如：让他稍微帅一点"
+            onChange={(e) => setFeedback(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') revise(!feedback.trim()); }} />
+          {/* one button: with a remark it rewrites (and tidies the result); without one it only tidies */}
+          <Button id="btn-pic-revise" disabled={revising} onClick={() => revise(!feedback.trim())}
+            title={feedback.trim() ? '按你写的意见改，改完顺手精简' : '画面不变：把「不要……」「没有……」换成正面写法，删除重复的和修改口吻的话'}>
+            <Icon name="sparkle" />{revising ? '改写中…' : feedback.trim() ? 'AI 改写' : '精简提示词'}</Button>
         </div>
         <div className="picture-settings">
           {draft.mode === 't2i' ? (

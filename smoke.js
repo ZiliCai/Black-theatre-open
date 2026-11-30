@@ -18,6 +18,7 @@ const API = [
   'loadBreakdown', 'startBreakdown', 'updateBreakdown', 'writeBreakdown', 'stopBreakdown', 'discardBreakdown',
   'queueSnapshot', 'cancelTake', 'cancelAllTakes', 'retryQueue', 'onStatus', 'onAlert', 'onQueue', 'onNotice',
   'cloudStale', 'updateGet', 'updateCheck', 'updateOpen', 'onUpdate', 'onCloudStale',
+  'subsGet', 'subsStyle', 'subsCues', 'subsDialogue', 'filmPrepare', 'filmExport', 'filmCancel', 'filmReveal', 'onFilm',
 ];
 // the people-and-places list the 素材 page reads its cards from
 const PEOPLE_AND_PLACES = [
@@ -479,6 +480,60 @@ async function runSmoke(h) {
     await waitFor("document.getElementById('tl-time').textContent.trim().slice(0, 7) !== '00:00.0'", 6000, 'the playhead to move');
     await shot('shots-playing');
     await click('#btn-play');
+
+    // ---- subtitles: a line typed, dragged on the picture, styled, then the episode exported with it burned in ----
+    const subsFile = path.join(projectDir, '.blackbox', 'subtitles.json');
+    const readSubs = () => { try { return JSON.parse(fs.readFileSync(subsFile, 'utf8')); } catch { return {}; } };
+    await click('[data-shot="MOTION-E01-01"]');
+    await waitFor("!!document.getElementById('viewer-video') && !!document.getElementById('subs-editor')", 5000, 'shot 01 with its video and subtitle section');
+    await click('#btn-subs-add');
+    await waitFor("document.querySelectorAll('#subs-editor .sub-row').length === 1", 3000, 'a new subtitle line');
+    await typeInto('#subs-editor .sub-row textarea', '我们得马上离开这里');
+    const savedText = Date.now() + 4000;
+    while (Date.now() < savedText && !((readSubs().shots || {})['MOTION-E01-01'] || []).some((c) => c.text === '我们得马上离开这里')) await wait(150);
+    if (!((readSubs().shots || {})['MOTION-E01-01'] || []).some((c) => c.text === '我们得马上离开这里')) return fail('the typed subtitle was not saved');
+    await waitFor("!!document.querySelector('.viewer .sub-handle')", 4000, 'the line shown over the video with a drag handle');
+    const y0 = readSubs().style ? readSubs().style.y : 86;
+    await js(`(() => {
+      const h = document.querySelector('.viewer .sub-handle');
+      const r = h.getBoundingClientRect();
+      const at = (type, dy) => h.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 7, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2 + dy }));
+      at('pointerdown', 0); at('pointermove', -40); at('pointerup', -40);
+      return true;
+    })()`);
+    const movedBy = Date.now() + 4000;
+    while (Date.now() < movedBy && !(readSubs().style && readSubs().style.y < y0 - 1)) await wait(150);
+    if (!(readSubs().style && readSubs().style.y < y0 - 1)) return fail(`dragging the line up should move the shared subtitle position: ${JSON.stringify(readSubs().style)}`);
+    await click('#btn-sub-style');
+    await waitFor("document.getElementById('sub-style')?.open === true", 3000, 'the subtitle style opened in the inspector');
+    await typeInto('#sub-size', '9');
+    const sized = Date.now() + 4000;
+    while (Date.now() < sized && !(readSubs().style && readSubs().style.size === 9)) await wait(150);
+    if (!(readSubs().style && readSubs().style.size === 9)) return fail('the subtitle size was not saved');
+    await shot('subs-edit');
+    await click('#btn-sub-style');
+    // one button for both: no remark tidies, a remark rewrites
+    await typeInto('#revise-feedback', '');
+    await waitFor("document.getElementById('btn-revise').textContent.includes('精简提示词') && !document.getElementById('btn-tidy')", 2000, 'an empty remark offers 精简提示词');
+    await typeInto('#revise-feedback', '近一点');
+    await waitFor("document.getElementById('btn-revise').textContent.includes('AI 改写')", 2000, 'a remark offers AI 改写');
+    await typeInto('#revise-feedback', '');
+    if (await require('./src/film-export').findFfmpeg({})) {
+      await click('#btn-export-film');
+      await waitFor("!!document.getElementById('btn-film-start')", 3000, 'the export dialog');
+      await click('#film-srt');
+      await click('#btn-film-start');
+      await waitFor("/导出完成/.test(document.getElementById('film-progress')?.textContent || '')", 90000, 'the exported film');
+      const films = fs.readdirSync(path.join(projectDir, '成片'));
+      const mp4 = films.find((f) => /^E01_.*\.mp4$/.test(f));
+      if (!mp4 || !films.includes(mp4.replace(/\.mp4$/, '.srt'))) return fail(`expected the film and its .srt in 成片: ${films.join(', ')}`);
+      if (!fs.readFileSync(path.join(projectDir, '成片', mp4.replace(/\.mp4$/, '.srt')), 'utf8').includes('我们得马上离开这里')) return fail('the .srt lacks the line');
+      if (fs.readdirSync(path.join(projectDir, '.blackbox')).some((f) => f.startsWith('export-'))) return fail('the export left its work folder behind');
+      await shot('film-export');
+      await js("[...document.querySelectorAll('#export-film button')].find((b) => b.textContent.includes('完成')).click(), true");
+    } else {
+      report('SMOKE NOTE: no ffmpeg here, film export not exercised');
+    }
 
     // ---- 素材: cards from the list, text- and image-to-image, keeping, the main picture, the shot import ----
     const readCard = (code) => {

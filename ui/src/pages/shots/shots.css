@@ -183,3 +183,33 @@
 .tl-upscale select { width: auto; }
 /* delete stands apart from the keep/upscale buttons so it is not hit by accident */
 #btn-tier-trash { margin-left: 16px; }
+/* ---------- subtitles ---------- */
+.shot-centre { position: relative; }
+.viewer .screen > .sub-layer { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+.sub-layer canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.sub-handle { position: absolute; pointer-events: auto; cursor: move; border: 1px dashed transparent; border-radius: var(--r1); touch-action: none; }
+.sub-handle:hover, .sub-handle.on { border-color: rgba(255, 200, 90, .85); }
+.subs-editor .subs-actions { display: flex; gap: var(--s2); margin-bottom: var(--s2); }
+.sub-row { padding: var(--s2); margin-bottom: var(--s2); border: 1px solid var(--line); border-radius: var(--r2); background: var(--panel-2); }
+.sub-row.on { border-color: var(--acc); }
+.sub-row .sub-head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; font-size: var(--fs-sm); color: var(--sub); flex-wrap: wrap; }
+.sub-row .sub-head input { width: 58px; }
+.sub-row .sub-head button, .sub-row .sub-own button { border: 0; background: none; color: var(--sub); cursor: pointer; padding: 2px 4px; border-radius: var(--r1); font-size: var(--fs-xs); }
+.sub-row .sub-head button:hover { color: var(--text); background: var(--panel); }
+.sub-row .sub-del { margin-left: auto; }
+.sub-row textarea { width: 100%; min-height: 44px; resize: vertical; }
+.sub-row .sub-own { display: flex; align-items: center; gap: var(--s3); margin-top: 6px; font-size: var(--fs-sm); color: var(--sub); flex-wrap: wrap; }
+.sub-row .sub-own input[type=number] { width: 56px; }
+.sub-row .sub-warn { color: var(--bad); font-size: var(--fs-xs); }
+.sub-style { margin-bottom: var(--s3); padding: var(--s2) var(--s3); border: 1px solid var(--line); border-radius: var(--r2); background: var(--panel-2); }
+.sub-style[open] { display: flex; flex-direction: column; gap: var(--s3); padding-bottom: var(--s3); }
+.sub-style > summary { cursor: pointer; font-weight: 600; }
+.sub-style > summary .hint { font-weight: 400; font-size: var(--fs-xs); color: var(--sub); margin-left: var(--s2); }
+.sub-style input[type=range] { width: 100%; }
+.sub-style .sub-colors { display: flex; gap: var(--s4); color: var(--sub); }
+.sub-style .sub-colors input { vertical-align: middle; width: 40px; height: 26px; border: 0; background: none; }
+.sub-style .hint { color: var(--sub); font-size: var(--fs-xs); margin: 0; }
+#export-film .film-progress { display: flex; flex-direction: column; gap: var(--s2); margin-top: var(--s3); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+#export-film .film-progress progress { width: 100%; }
+#export-film .film-progress .ok { color: var(--good); }
+#export-film .film-progress .bad { color: var(--bad); }

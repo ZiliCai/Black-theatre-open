@@ -641,6 +641,15 @@ function createShotService({ getProject, templatesDir, queue, trash, getTargetId
         .filter((p) => p.take);
     },
 
+    // The prompt a shot is generated from now (subtitles take its spoken lines).
+    promptFor(shotId) {
+      const project = getProject();
+      if (!project) return '';
+      const { store, episodes } = collect(project);
+      const shot = episodes.flatMap((e) => e.order).find((s) => s.id === shotId);
+      return shot ? promptOf(store, shot) : '';
+    },
+
     timeline(episodeId, gapMode = 'black') {
       const project = getProject();
       if (!project) return NO_PROJECT;
